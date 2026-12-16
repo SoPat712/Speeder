@@ -96,6 +96,9 @@ npm run build:lucide # regenerate bundled icons after installing dependencies
 npx --yes web-ext@10.6.0 lint --source-dir extension
 ```
 
+See [AGENTS.md](AGENTS.md) for the project layout, test conventions and how to
+send changes.
+
 ## FAQ
 
 ### The video controls are not showing up?

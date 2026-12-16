@@ -8,3 +8,6 @@ local
 node_modules
 __pycache__/
 temp/
+
+# Local working notes; public docs are un-ignored by path (e.g. !/docs/FILE.md)
+/docs/*

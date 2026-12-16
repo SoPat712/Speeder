@@ -85,6 +85,11 @@ not guarantee compatibility with every challenge page.
 Disabling Speeder for a site (or globally) also removes its page API hooks, so a
 disabled page runs without any Speeder changes to page-visible APIs.
 
+To report a security or privacy issue privately, email
+[speeder@joshpatra.me](mailto:speeder@joshpatra.me) instead of opening a public
+issue. For bugs and feature requests, use
+[GitHub issues](https://github.com/SoPat712/Speeder/issues).
+
 ## Development
 
 The unpacked extension root is `extension/`. Load that directory in

@@ -3695,6 +3695,27 @@ function getControllerGeometryMount(mount) {
   return isShadowRootNode(mount) ? mount.host : mount;
 }
 
+// When the video is absolutely positioned inside a static mount, its size is
+// resolved against a positioned ancestor, not the mount. Making the mount
+// positioned would swap that containing block: on TikTok the mount is 0px tall,
+// so the video's height:100% collapses to 0 and only the still placeholder
+// stays visible while audio keeps playing. In that case our absolutely
+// positioned host, a sibling of the video, already shares the video's
+// containing block: measure against it and leave the mount alone.
+function getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) {
+  if (!video || !geometryMount || video.parentNode !== geometryMount) return null;
+  if (wrapper && wrapper.parentNode && wrapper.parentNode !== geometryMount) {
+    return null;
+  }
+  var win = (video.ownerDocument && video.ownerDocument.defaultView) || window;
+  if (win.getComputedStyle(geometryMount).position !== "static") return null;
+  if (win.getComputedStyle(video).position !== "absolute") return null;
+  var containingBlock = video.offsetParent;
+  if (!containingBlock || containingBlock === geometryMount) return null;
+  if (win.getComputedStyle(containingBlock).position === "static") return null;
+  return containingBlock;
+}
+
 function setNormalControllerMount(videoController, mount) {
   videoController.normalControllerMount = mount;
   // A fallback mount may not contain the media (e.g. a detached parent
@@ -3858,6 +3879,9 @@ function positionControllerHost(wrapper, video, mount) {
     wrapper.style.setProperty("height", videoRect.height + "px", "important");
     return;
   }
+  geometryMount =
+    getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) ||
+    geometryMount;
   var mountRect = geometryMount.getBoundingClientRect();
   if (
     videoRect.width <= 0 ||
@@ -4067,7 +4091,11 @@ function setupControllerHostTracking(videoController, wrapper, mount) {
     frameId = win.requestAnimationFrame(update);
   };
 
-  if (!nativeMediaDocument && win.getComputedStyle(geometryMount).position === "static") {
+  if (
+    !nativeMediaDocument &&
+    win.getComputedStyle(geometryMount).position === "static" &&
+    !getSharedOutOfFlowContainingBlock(videoController.video, geometryMount, wrapper)
+  ) {
     geometryMount.dataset.vscPositionOwner = "true";
     geometryMount.dataset.vscOriginalPosition =
       geometryMount.style.getPropertyValue("position");

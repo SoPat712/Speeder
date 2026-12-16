@@ -194,6 +194,69 @@ describe("inject.js helper logic", () => {
     expect(wrapper.style.getPropertyPriority("width")).toBe("important");
   });
 
+  it("leaves a static mount alone when an absolute video sizes against an outer player", async () => {
+    bootInject();
+    await flushAsyncWork(3);
+
+    // TikTok-style layout: the video is absolutely positioned with height:100%
+    // against an outer positioned player, inside a 0px-tall static parent.
+    // Making that parent relative would collapse the video to 0px.
+    const player = document.createElement("div");
+    player.style.position = "relative";
+    const mount = document.createElement("div");
+    mount.style.position = "static";
+    const video = document.createElement("video");
+    video.style.position = "absolute";
+    const wrapper = document.createElement("div");
+    wrapper.className = "vsc-controller";
+    mount.append(video, wrapper);
+    player.appendChild(mount);
+    document.body.appendChild(player);
+
+    Object.defineProperty(video, "offsetParent", { value: player });
+    Object.defineProperties(player, {
+      offsetWidth: { value: 400 },
+      offsetHeight: { value: 700 }
+    });
+    player.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 750,
+      width: 400,
+      height: 700
+    });
+    mount.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 50,
+      width: 400,
+      height: 0
+    });
+    video.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 750,
+      width: 400,
+      height: 700
+    });
+
+    const controller = { video, div: wrapper, normalControllerMount: mount };
+    window.setupControllerHostTracking(controller, wrapper, mount);
+
+    expect(mount.style.position).toBe("static");
+    expect(mount.dataset.vscPositionOwner).toBeUndefined();
+    expect(wrapper.classList.contains("vsc-geometry-hidden")).toBe(false);
+    expect(wrapper.style.getPropertyValue("left")).toBe("0px");
+    expect(wrapper.style.getPropertyValue("top")).toBe("0px");
+    expect(wrapper.style.getPropertyValue("width")).toBe("400px");
+    expect(wrapper.style.getPropertyValue("height")).toBe("700px");
+
+    controller.controllerHostCleanup();
+  });
+
   it("does not mount the controller outside a player stacking boundary", async () => {
     bootInject();
     await flushAsyncWork(3);

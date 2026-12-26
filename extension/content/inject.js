@@ -5636,6 +5636,9 @@ function attachKeydownListeners(doc) {
   // to its own frame avoids duplicate shortcuts and stale iframe ownership.
   var keyTarget = doc.defaultView || doc;
   if (keyTarget.vscKeydownListenerAttached) return;
+  // Keys whose press was kept from the page. Their release has to stay hidden
+  // too: YouTube plays or pauses when Space is released, not when it's pressed.
+  var blockedKeyCodes = new Set();
   keyTarget.addEventListener(
     "keydown",
     function(event) {
@@ -5678,10 +5681,24 @@ function attachKeydownListeners(doc) {
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        blockedKeyCodes.add(event.code);
       }
     },
     true
   );
+  keyTarget.addEventListener(
+    "keyup",
+    function(event) {
+      if (!blockedKeyCodes.delete(event.code)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+  // A key released in another window or tab never sends its keyup here.
+  keyTarget.addEventListener("blur", function(event) {
+    if (event.target === keyTarget) blockedKeyCodes.clear();
+  });
   keyTarget.vscKeydownListenerAttached = true;
 }
 

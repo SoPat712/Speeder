@@ -221,6 +221,39 @@ describe("popup.js", () => {
     expect(document.querySelector("#status").textContent).toContain("copied");
   });
 
+  it("keeps the confirmation after its own save redraws the popup", async () => {
+    const chrome = bootPopup();
+    await flushAsyncWork(3);
+    const status = document.querySelector("#status");
+    // Firefox answers storage reads later, so the redraw finishes after the
+    // confirmation is shown.
+    const read = chrome.storage.sync.get;
+    chrome.storage.sync.get = (keys, callback) =>
+      setTimeout(() => read(keys, callback), 5);
+
+    document.querySelector("#disable").click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(window.vscExpandStoredSettings(chrome.storage.sync._dump()).enabled)
+      .toBe(false);
+    expect(status.textContent).toBe("Disabled. Open pages update automatically.");
+    expect(status.classList.contains("hide")).toBe(false);
+  });
+
+  it("drops the site's own message once the site is enabled again", async () => {
+    const chrome = bootPopup({
+      syncData: {
+        siteRules: [{ pattern: "example.com", enabled: false }]
+      }
+    });
+    await flushAsyncWork(3);
+    const status = document.querySelector("#status");
+    expect(status.textContent).toBe("Speeder is disabled for this site.");
+
+    chrome.storage.sync.set({ siteRules: [] });
+    await flushAsyncWork(3);
+    expect(status.textContent).toBe("");
+  });
+
   it("adds one safe origin rule for the current site", async () => {
     const chrome = bootPopup({
       activeTab: {

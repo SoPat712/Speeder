@@ -152,6 +152,7 @@ def make_driver(addon):
         "full-screen-api.transition-duration.leave": "0 0",
         "full-screen-api.warning.timeout": 0,
         "media.autoplay.default": 0,
+        "media.volume_scale": "0.0",
     }
     for name, value in preferences.items():
         options.set_preference(name, value)

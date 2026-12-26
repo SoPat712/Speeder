@@ -1467,7 +1467,15 @@ function reconcileRememberedSpeedsAfterStaleWrite() {
   });
 }
 
+// storage.local is shared with normal windows and outlives a private window,
+// so the media addresses in the speed map must not be written from one. The
+// speeds still apply there until the page closes.
+function isPrivateWindow() {
+  return Boolean(chrome.extension && chrome.extension.inIncognitoContext);
+}
+
 function schedulePersistRememberedSpeeds(forceSave) {
+  if (isPrivateWindow()) return;
   if (!tc.settings.rememberSpeed && forceSave !== true) return;
   if (tc.pendingRememberedSpeedsSave !== null) return;
   if (tc.rememberedSpeedsWriteInFlight) {

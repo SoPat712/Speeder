@@ -3716,6 +3716,62 @@ function getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) {
   return containingBlock;
 }
 
+function isDocumentLevelMount(element) {
+  var doc = element && element.ownerDocument;
+  return Boolean(
+    doc && (element === doc.body || element === doc.documentElement)
+  );
+}
+
+// Mirrors the common CSS rules that make an element the containing block of
+// its absolutely positioned descendants.
+function establishesAbsoluteContainingBlock(element, win) {
+  var style = win.getComputedStyle(element);
+  if (style.position && style.position !== "static") return true;
+  if (style.transform && style.transform !== "none") return true;
+  if (style.perspective && style.perspective !== "none") return true;
+  if (style.filter && style.filter !== "none") return true;
+  if (/\b(?:layout|paint|strict|content)\b/.test(style.contain || "")) {
+    return true;
+  }
+  return /\b(?:transform|perspective|filter)\b/.test(style.willChange || "");
+}
+
+// A host mounted on <body> or <html> (media not yet in the page, or the
+// insertion fallback) must not make that element positioned: it would move
+// the containing block of every absolutely positioned element of the page
+// that relies on the viewport, and the cleanup could not restore it while any
+// other controller exists, since every host lives inside <body>. Measure the
+// host against the containing block it already has instead: the nearest
+// document-level element that establishes one, else the initial containing
+// block (returned as null).
+function getDocumentMountContainingBlock(geometryMount, win) {
+  for (
+    var element = geometryMount;
+    element && element.nodeType === 1;
+    element = element.parentElement
+  ) {
+    if (establishesAbsoluteContainingBlock(element, win)) return element;
+  }
+  return null;
+}
+
+function getInitialContainingBlockRect(win) {
+  var root = win.document.documentElement;
+  var left = -(Number(win.scrollX) || 0);
+  var top = -(Number(win.scrollY) || 0);
+  var width = (root && root.clientWidth) || win.innerWidth || 0;
+  var height = (root && root.clientHeight) || win.innerHeight || 0;
+  return {
+    left: left,
+    top: top,
+    right: left + width,
+    bottom: top + height,
+    width: width,
+    height: height
+  };
+}
+
 function setNormalControllerMount(videoController, mount) {
   videoController.normalControllerMount = mount;
   // A fallback mount may not contain the media (e.g. a detached parent
@@ -3882,7 +3938,16 @@ function positionControllerHost(wrapper, video, mount) {
   geometryMount =
     getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) ||
     geometryMount;
-  var mountRect = geometryMount.getBoundingClientRect();
+  var hostWin =
+    (video.ownerDocument && video.ownerDocument.defaultView) || window;
+  var useInitialContainingBlock = false;
+  if (isDocumentLevelMount(geometryMount)) {
+    geometryMount = getDocumentMountContainingBlock(geometryMount, hostWin);
+    useInitialContainingBlock = !geometryMount;
+  }
+  var mountRect = useInitialContainingBlock
+    ? getInitialContainingBlockRect(hostWin)
+    : geometryMount.getBoundingClientRect();
   if (
     videoRect.width <= 0 ||
     videoRect.height <= 0 ||
@@ -3901,18 +3966,20 @@ function positionControllerHost(wrapper, video, mount) {
 
   // Convert viewport pixels back into the mount's CSS pixel space. This keeps
   // the overlay aligned even when a player or ancestor is scaled.
-  var mountWidth = geometryMount.offsetWidth || mountRect.width || 1;
-  var mountHeight = geometryMount.offsetHeight || mountRect.height || 1;
+  // The initial containing block is unscaled and already scroll-adjusted.
+  var box = useInitialContainingBlock ? {} : geometryMount;
+  var mountWidth = box.offsetWidth || mountRect.width || 1;
+  var mountHeight = box.offsetHeight || mountRect.height || 1;
   var scaleX = mountRect.width > 0 ? mountRect.width / mountWidth : 1;
   var scaleY = mountRect.height > 0 ? mountRect.height / mountHeight : 1;
   var left =
     (videoRect.left - mountRect.left) / scaleX -
-    (geometryMount.clientLeft || 0) +
-    (geometryMount.scrollLeft || 0);
+    (box.clientLeft || 0) +
+    (box.scrollLeft || 0);
   var top =
     (videoRect.top - mountRect.top) / scaleY -
-    (geometryMount.clientTop || 0) +
-    (geometryMount.scrollTop || 0);
+    (box.clientTop || 0) +
+    (box.scrollTop || 0);
 
   wrapper.style.setProperty("left", left + "px", "important");
   wrapper.style.setProperty("top", top + "px", "important");
@@ -4093,6 +4160,7 @@ function setupControllerHostTracking(videoController, wrapper, mount) {
 
   if (
     !nativeMediaDocument &&
+    !isDocumentLevelMount(geometryMount) &&
     win.getComputedStyle(geometryMount).position === "static" &&
     !getSharedOutOfFlowContainingBlock(videoController.video, geometryMount, wrapper)
   ) {
@@ -4105,7 +4173,11 @@ function setupControllerHostTracking(videoController, wrapper, mount) {
     geometryMount.style.setProperty("position", "relative");
   }
 
-  if (!nativeMediaDocument && !createsControllerStackingContext(geometryMount)) {
+  if (
+    !nativeMediaDocument &&
+    !isDocumentLevelMount(geometryMount) &&
+    !createsControllerStackingContext(geometryMount)
+  ) {
     geometryMount.dataset.vscIsolationOwner = "true";
     geometryMount.dataset.vscOriginalIsolation =
       geometryMount.style.getPropertyValue("isolation");

@@ -5,11 +5,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:browser": "python3 tests/browser/run.py",
-    "build:lucide": "node scripts/build-lucide-icons.mjs"
+    "build:lucide": "node scripts/build-lucide-icons.mjs",
+    "build:site": "node scripts/build-site.mjs _site"
   },
   "devDependencies": {
     "jsdom": "^26.1.0",
     "lucide-static": "1.7.0",
+    "marked": "18.4.4",
     "vitest": "^4.1.12"
   }
 }

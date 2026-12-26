@@ -1,0 +1,83 @@
+<section class="stage" id="stage" aria-labelledby="title">
+  <div class="stage-inner">
+    <div class="pitch">
+      <h1 id="title">Watch at your own speed</h1>
+      <p>Speeder puts a speed control and keyboard shortcuts on the videos you watch in Firefox. Try it on this one: the keys are below.</p>
+      <p class="get"><a class="button" href="https://addons.mozilla.org/firefox/addon/speeder/">Add to Firefox</a> <span>Free and open source</span></p>
+    </div>
+    <div class="player">
+      <video id="video" src="assets/video/x59.mp4" poster="assets/video/x59-poster.webp" width="1280" height="720" preload="metadata" muted loop playsinline aria-label="NASA's X-59 jet takes off, flies over the desert and lands"></video>
+      <div class="controller" id="controller" role="group" aria-label="Speed controller">
+        <output id="speed" aria-live="off">1.00</output>
+        <button type="button" data-action="rewind" aria-label="Rewind 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg></button>
+        <button type="button" data-action="slower" aria-label="Decrease speed"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <button type="button" data-action="faster" aria-label="Increase speed"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+        <button type="button" data-action="advance" aria-label="Advance 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg></button>
+        <button type="button" data-action="display" aria-label="Hide controller"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="track"><div class="played" id="played"></div></div>
+    </div>
+  </div>
+  <div class="keys-row">
+    <ul class="keys" aria-label="Try the shortcuts">
+      <li><button type="button" data-action="slower"><kbd>S</kbd> Slower</button></li>
+      <li><button type="button" data-action="faster"><kbd>D</kbd> Faster</button></li>
+      <li><button type="button" data-action="reset"><kbd>R</kbd> Reset</button></li>
+      <li><button type="button" data-action="fast"><kbd>G</kbd> Preferred speed</button></li>
+      <li><button type="button" data-action="rewind"><kbd>Z</kbd> Back 10 s</button></li>
+      <li><button type="button" data-action="advance"><kbd>X</kbd> Ahead 10 s</button></li>
+      <li><button type="button" data-action="display"><kbd>V</kbd> Show or hide</button></li>
+    </ul>
+    <p class="clock"><span id="time">0:00</span> / 1:00 <button type="button" id="play">Pause</button></p>
+  </div>
+</section>
+
+<div class="wrap features">
+  <section class="feature">
+    <div>
+      <h2>Every key is yours to change</h2>
+      <p>The defaults sit under your left hand, so you can speed through the slow part and jump back when you miss something. Don't like them? Pick your own, and add as many as you want. I'd put 1.5 and 2 on their own keys.</p>
+      <p><a href="docs/shortcuts/">All the shortcuts</a></p>
+    </div>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/shortcuts-dark.webp">
+      <img src="docs/images/shortcuts-light.webp" alt="The Shortcuts section of Speeder's settings, listing each action with its key and amount" width="773" height="697" loading="lazy">
+    </picture>
+  </section>
+
+  <section class="feature">
+    <div>
+      <h2>Different sites, different rules</h2>
+      <p>Turn Speeder off where you don't need it, move the controller where it covers something, or give one site its own keys. Rules for YouTube and Shorts are already in there.</p>
+      <p><a href="docs/site-rules/">How site rules work</a></p>
+    </div>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/site-rules-dark.webp">
+      <img src="docs/images/site-rules-light.webp" alt="The Site rules section of Speeder's settings with the three built-in YouTube rules" width="773" height="395" loading="lazy">
+    </picture>
+  </section>
+
+  <section class="feature">
+    <div>
+      <h2>Only the buttons you use</h2>
+      <p>Drag the buttons you want onto the controller, in the order you want them. There's also volume, mute, play and pause, stepping one frame at a time, and markers for a spot you want to come back to.</p>
+      <p><a href="docs/settings/">Everything in the settings</a></p>
+    </div>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/control-bar-dark.webp">
+      <img src="docs/images/control-bar-light.webp" alt="The hover control bar editor, with active buttons on top and available ones below" width="731" height="419" loading="lazy">
+    </picture>
+  </section>
+
+  <section class="notes">
+    <div>
+      <h2>What it knows about you</h2>
+      <p>Nothing gets collected. There's no account and no analytics, and your settings stay in Firefox. Firefox does ask you to allow access to all websites, because a video can be on any of them. <a href="privacy/">The privacy page</a> has the details.</p>
+    </div>
+    <div>
+      <h2>Where it comes from</h2>
+      <p>Speeder started as a fork of <a href="https://github.com/codebicycle/videospeed">Video Speed Controller for Firefox</a>, which is itself a fork of <a href="https://github.com/igrigorik/videospeed">the Chrome extension</a>. I fix what breaks and add what's missing. If something doesn't work, <a href="docs/troubleshooting/">start here</a>.</p>
+    </div>
+  </section>
+</div>
+<script src="assets/demo.js"></script>

@@ -2,6 +2,10 @@
 
 [![Add to Firefox](https://img.shields.io/badge/Add%20to-Firefox-orange?logo=firefox&logoColor=white)](https://addons.mozilla.org/firefox/addon/speeder/)
 
+Website: [projects.joshpatra.me/Speeder](https://projects.joshpatra.me/Speeder/), with
+[guides](https://projects.joshpatra.me/Speeder/docs/) and a
+[privacy page](https://projects.joshpatra.me/Speeder/privacy/).
+
 ## The science of accelerated playback
 
 **TL;DR: faster playback translates to better engagement and retention.**
@@ -69,8 +73,8 @@ combinations are left to the browser.
 
 ## Privacy & security
 
-Speeder makes no network requests: icons and other assets are bundled with the
-extension. Settings stay in Firefox extension storage; Firefox manages settings
+Speeder doesn't collect anything about you, and its icons and other assets are
+bundled with the extension. Settings stay in Firefox extension storage; Firefox manages settings
 sync. External support and documentation links open only when clicked.
 
 On YouTube, Firefox's `wrappedJSObject` lets Speeder call the page player's speed,

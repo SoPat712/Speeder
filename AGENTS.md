@@ -10,20 +10,23 @@ have it.
 
 Speeder is a Firefox WebExtension (Manifest V2, Firefox 140+) that adds a speed
 controller and keyboard shortcuts to HTML5 video and audio on any site. It
-descends from Video Speed Controller. Everything runs in the browser: the
-extension makes no network requests and has no build step. The files in
-`extension/` are what ships.
+descends from Video Speed Controller. Everything runs in the browser and the
+extension has no build step: the files in `extension/` are what ships. It
+doesn't use the network today. That isn't a rule, but a change that adds a
+request also updates `docs/privacy.md` with what is sent and where.
 
 ## Build, run and test
 
 ```sh
-npm ci                     # dev dependencies (vitest, jsdom, lucide-static)
+npm ci                     # dev dependencies (vitest, jsdom, lucide-static, marked)
 npm test                   # unit and integration tests (Vitest + jsdom)
 npx --yes web-ext@10.6.0 lint --source-dir extension
 ```
 
 - Run it: load `extension/` as a temporary add-on from `about:debugging`, or
   `npx web-ext run --source-dir extension`.
+- `npm run build:site` builds the website into `_site/` and fails on a broken
+  link, heading or picture.
 - `npm run build:lucide` regenerates the bundled Lucide icons in
   `extension/options/vendor/` after a `lucide-static` upgrade.
 - `npm run test:browser` is an opt-in Selenium harness that drives a real
@@ -54,7 +57,9 @@ extension/
   background/          background script (toolbar icon, per-tab pause, messaging)
   options/             options page, import/export, bundled Lucide icons
   popup/               toolbar popup
-scripts/               release scripts (maintainer only)
+scripts/               release scripts (maintainer only) and the website builder
+docs/                  the guides and the privacy page, in Markdown
+website/               home page, styles and pictures of the website
 tests/                 Vitest specs; helpers/ loads extension files into jsdom
 tests/browser/         opt-in real-Firefox harness and fixtures
 ```
@@ -86,6 +91,17 @@ Shared scripts load in the order listed under `content_scripts` in
 - Settings live in `storage.sync`. Keep old stored data readable: migrations
   and format markers live in `settings-core.js`, and its comments explain the
   compatibility rules.
+
+## Website and guides
+
+- <https://projects.joshpatra.me/Speeder/> is built by
+  `scripts/build-site.mjs` and published by `.github/workflows/pages.yml` from
+  `dev`. The guides' only source is `docs/`; `docs/README.md` is also their
+  menu, and a new guide is listed there and un-ignored in `.gitignore`.
+- The guides describe the version on addons.mozilla.org. Mark anything that
+  is only on `dev` as "Not released yet", and drop those notes at release.
+- A change to what Speeder stores, sends or can access updates
+  `docs/privacy.md` in the same pull request.
 
 ## Branches, commits and pull requests
 

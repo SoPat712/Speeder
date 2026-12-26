@@ -9,5 +9,16 @@ node_modules
 __pycache__/
 temp/
 
-# Local working notes; public docs are un-ignored by path (e.g. !/docs/FILE.md)
+# The built website
+/_site/
+
+# Only the published guides under docs/ belong to the repository; anything else there stays local.
 /docs/*
+!/docs/README.md
+!/docs/getting-started.md
+!/docs/images/
+!/docs/privacy.md
+!/docs/settings.md
+!/docs/shortcuts.md
+!/docs/site-rules.md
+!/docs/troubleshooting.md

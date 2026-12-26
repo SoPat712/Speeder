@@ -152,6 +152,7 @@ def make_driver(addon):
         "full-screen-api.transition-duration.leave": "0 0",
         "full-screen-api.warning.timeout": 0,
         "media.autoplay.default": 0,
+        "media.volume_scale": "0.0",
     }
     for name, value in preferences.items():
         options.set_preference(name, value)
@@ -203,9 +204,14 @@ def media_case(driver, base, addon, page):
     play(driver)
     if addon:
         wait_controller(driver)
-    before = driver.execute_script("return document.querySelector('video').currentTime")
-    time.sleep(0.45)
-    after = driver.execute_script("return document.querySelector('video').currentTime")
+    # A first load can take over half a second to start moving after play()
+    # resolves, so wait for playback rather than for a fixed time.
+    current_time = "return document.querySelector('video').currentTime"
+    before = after = driver.execute_script(current_time)
+    deadline = time.monotonic() + 5
+    while before == after and time.monotonic() < deadline:
+        time.sleep(0.15)
+        after = driver.execute_script(current_time)
     require(before != after, "playback did not advance")
     element = driver.execute_script("return window.fixtureVideo || document.querySelector('video')")
     image = Image.open(io.BytesIO(element.screenshot_as_png)).convert("RGB")

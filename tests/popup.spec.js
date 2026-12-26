@@ -132,6 +132,9 @@ describe("popup.js", () => {
       document.querySelectorAll("#popupControlBar button[data-action]")
     ).map((button) => button.dataset.action);
     expect(buttons).toEqual(["faster", "rewind"]);
+    const faster = document.querySelector('#popupControlBar button[data-action="faster"]');
+    expect(faster.title).toBe("Increase speed");
+    expect(faster.getAttribute("aria-label")).toBe("Increase speed");
     expect(document.querySelector("#popupSpeed").textContent).toBe("1.50");
 
     document.querySelector('#popupControlBar button[data-action="faster"]').click();
@@ -218,6 +221,39 @@ describe("popup.js", () => {
     expect(document.querySelector("#status").textContent).toContain("copied");
   });
 
+  it("keeps the confirmation after its own save redraws the popup", async () => {
+    const chrome = bootPopup();
+    await flushAsyncWork(3);
+    const status = document.querySelector("#status");
+    // Firefox answers storage reads later, so the redraw finishes after the
+    // confirmation is shown.
+    const read = chrome.storage.sync.get;
+    chrome.storage.sync.get = (keys, callback) =>
+      setTimeout(() => read(keys, callback), 5);
+
+    document.querySelector("#disable").click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(window.vscExpandStoredSettings(chrome.storage.sync._dump()).enabled)
+      .toBe(false);
+    expect(status.textContent).toBe("Disabled. Open pages update automatically.");
+    expect(status.classList.contains("hide")).toBe(false);
+  });
+
+  it("drops the site's own message once the site is enabled again", async () => {
+    const chrome = bootPopup({
+      syncData: {
+        siteRules: [{ pattern: "example.com", enabled: false }]
+      }
+    });
+    await flushAsyncWork(3);
+    const status = document.querySelector("#status");
+    expect(status.textContent).toBe("Speeder is disabled for this site.");
+
+    chrome.storage.sync.set({ siteRules: [] });
+    await flushAsyncWork(3);
+    expect(status.textContent).toBe("");
+  });
+
   it("adds one safe origin rule for the current site", async () => {
     const chrome = bootPopup({
       activeTab: {
@@ -241,13 +277,18 @@ describe("popup.js", () => {
     expect(rules).toEqual([
       {
         title: "courses.example:8443",
-        pattern: "https://courses.example:8443",
-        enabled: true
+        pattern: "https://courses.example:8443"
       }
     ]);
-    expect(window.open).toHaveBeenCalledWith(
-      "moz-extension://options/options.html"
-    );
+    expect(window.open).not.toHaveBeenCalled();
+    expect(chrome.runtime.openOptionsPage).toHaveBeenCalledTimes(2);
+    expect(chrome.storage.local._dump().optionsIntent).toEqual({
+      siteRulePattern: "https://courses.example:8443"
+    });
+
+    document.querySelector("#config").click();
+    expect(chrome.runtime.openOptionsPage).toHaveBeenCalledTimes(3);
+    expect(window.open).not.toHaveBeenCalled();
   });
 
   it("pauses only the active tab for the browser session", async () => {

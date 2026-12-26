@@ -335,6 +335,19 @@ label em {
   border-top: 1px solid var(--border);
 }
 
+.shortcut-conflict input.customKey {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+
+.shortcut-conflict-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .shortcuts-grid .shortcut-row:first-child {
   padding-top: 0;
   border-top: 0;
@@ -1094,6 +1107,28 @@ button.lucide-result-tile.lucide-picked {
 
 #status:empty {
   display: none;
+}
+
+.external-change-notice:not([hidden]) {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 1000;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, calc(100vw - 40px));
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.16);
+}
+
+.external-change-notice span {
+  flex: 1 1 220px;
 }
 
 .support-cta {

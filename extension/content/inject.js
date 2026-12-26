@@ -60,11 +60,11 @@ var vscPageHooksInactive = false;
 var vscPageHooksStateScheduled = false;
 var vscPageHooksDesiredActive = true;
 var vscChallengeObserver = null;
-var vscAttachShadowDescriptor = null;
-var vscAttachShadowWrapper = null;
-var vscDetachedShadowPending = 0;
 var vscDetachedShadowRecentUntil = 0;
 var vscLastActionShadowRescanAt = null;
+// Set while root observers are parked for an inactive page; the next active
+// reconcile must then rediscover everything inserted in the meantime.
+var vscMediaDiscoveryDeactivated = false;
 
 function suspendPageHooks(reason) {
   if (vscPageHooksSuspended) return;
@@ -75,10 +75,6 @@ function suspendPageHooks(reason) {
     vscPageHooksSuspended = true;
   }
   document.dispatchEvent(new Event("speeder-restore-page-hooks"));
-  if (vscAttachShadowWrapper && Element.prototype.attachShadow === vscAttachShadowWrapper) {
-    Object.defineProperty(Element.prototype, "attachShadow", vscAttachShadowDescriptor);
-  }
-  delete window.vscAttachShadowPatched;
   window.vscPageShadowBridgeRequested = false;
   window.vscPageShadowBridgeLoaded = false;
   window.vscPageNavigationApiBridgeLoaded = false;
@@ -92,8 +88,11 @@ function suspendPageHooks(reason) {
     });
     window.vscBoundedShadowFallbackTimers.length = 0;
   }
+  // The location watch is what lets a later enabled route reactivate us. The
+  // bounded shadow fallback only matters while Speeder may control media;
+  // reactivation runs its own full discovery.
   startLocationWatchFallback();
-  startBoundedShadowFallback();
+  if (!vscPageHooksInactive) startBoundedShadowFallback();
 }
 
 // Use the same site-activity decision as controllers, excluding the temporary
@@ -111,7 +110,6 @@ function schedulePageHooksState(active) {
       vscPageHooksInactive = false;
       window.vscPageShadowBridgeRetries = 0;
       installPageShadowBridge();
-      patchAttachShadow();
       rescanOpenShadowRoots(document);
     }
   });
@@ -158,6 +156,7 @@ var speederShared =
   typeof SpeederShared === "object" && SpeederShared ? SpeederShared : {};
 var controllerUtils = speederShared.controllerUtils || {};
 var keyBindingUtils = speederShared.keyBindings || {};
+var frameStepper = speederShared.frameStepper || null;
 var siteRuleUtils = speederShared.siteRules || {};
 var sharedSettingsDefaults =
   typeof vscGetSettingsDefaults === "function"
@@ -419,10 +418,6 @@ var tc = {
       false
     ),
     startHidden: getSharedDefault("startHidden", false),
-    hideWithYouTubeControls: getSharedDefault(
-      "hideWithYouTubeControls",
-      false
-    ),
     hideWithControls: getSharedDefault("hideWithControls", false),
     hideWithControlsTimer: getSharedDefault("hideWithControlsTimer", 2.0),
     controllerLocation: getSharedDefault("controllerLocation", "top-left"),
@@ -435,6 +430,9 @@ var tc = {
     keyBindings: getSharedDefault("keyBindings", []),
     siteRules: getSharedDefault("siteRules", []),
     controllerButtons: getSharedDefault("controllerButtons", []),
+    popupControllerButtons: getSharedDefault("popupControllerButtons", []),
+    popupMatchHoverControls: getSharedDefault("popupMatchHoverControls", true),
+    showPopupControlBar: getSharedDefault("showPopupControlBar", true),
     defaultLogLevel: 3,
     logLevel: 3,
     enableSubtitleNudge: getSharedDefault("enableSubtitleNudge", false),
@@ -447,7 +445,6 @@ var tc = {
     customButtonIcons: {}
   },
   mediaElements: [],
-  isNudging: false,
   pendingLastSpeedSave: null,
   pendingLastSpeedValue: null,
   lastSpeedSaveRetries: 0,
@@ -486,15 +483,36 @@ function isSpeederActiveForCurrentPage() {
   return tc.tabPaused !== true && active;
 }
 
+// After hydration, a disabled site, disabled global setting or paused tab
+// means Speeder leaves the page alone: no root observers, scans or fallback
+// walks. Reactivation always goes through a full discovery pass.
+function isDiscoveryInactive() {
+  return tc.runtimeSettingsHydrated === true && !isSpeederActiveForCurrentPage();
+}
+
+function deactivateMediaDiscovery(doc) {
+  clearDeferredMediaCandidates();
+  tc.pendingMediaCandidates.length = 0;
+  tc.pendingMediaCandidateNodes = new WeakSet();
+  tc.mediaElements.slice().forEach(function(media) {
+    removeController(media);
+  });
+  // Park every observed root; resumeSuspendedObservedRoots() reattaches and
+  // rescans shadow roots, and the flag forces a document scan on reactivation.
+  vscMediaDiscoveryDeactivated = true;
+  if (doc) suspendRootMutationObserver(doc, false);
+  forEachTrackedObservedRoot(function(root) {
+    suspendRootMutationObserver(root, true);
+    return true;
+  });
+}
+
 function applyTabPausedState(paused) {
   tc.tabPaused = paused === true;
   if (!tc.runtimeSettingsHydrated) return;
   if (tc.tabPaused) {
     clearAllSpeedRestoreEnforcement();
-    clearDeferredMediaCandidates();
-    tc.mediaElements.slice().forEach(function(media) {
-      removeController(media);
-    });
+    deactivateMediaDiscovery(document);
     return;
   }
   initializeWhenReady(document, true);
@@ -521,6 +539,13 @@ var vscSourceObjectIds = new WeakMap();
 var vscNextSourceObjectId = 1;
 var vscControllersByMount = new WeakMap();
 var vscDeferredMediaCandidates = new Set();
+// Per-video hasInteractivePlayerChrome verdicts. The check forces layout on the
+// video and up to four ancestors, and each media load fires ~6 lifecycle
+// events. Entries are dropped on source/parent/size change and the whole map is
+// replaced on navigation and settings changes (removeIneligibleMediaControllers).
+var vscPlayerChromeVerdicts = new WeakMap();
+var vscPlayerChromeSizes = new WeakMap();
+var vscPlayerChromeResizeObserver = null;
 var requestIdle =
   typeof window.requestIdleCallback === "function"
     ? window.requestIdleCallback.bind(window)
@@ -584,28 +609,19 @@ var controllerLocationStyles = {
   }
 };
 
-/* `label` fallback only when ui-icons has no path for the action. */
-var controllerButtonDefs = {
-  rewind: { label: "", name: "Rewind", className: "rw" },
-  slower: { label: "", name: "Decrease speed", className: "" },
-  faster: { label: "", name: "Increase speed", className: "" },
-  advance: { label: "", name: "Advance", className: "rw" },
-  display: {
-    label: "",
-    name: "Show or hide controller",
-    className: "hideButton"
-  },
-  reset: { label: "\u21BB", name: "Reset speed", className: "" },
-  fast: { label: "", name: "Toggle preferred speed", className: "" },
-  nudge: { label: "", name: "Toggle subtitle nudge", className: "" },
-  pause: { label: "", name: "Play or pause", className: "" },
-  muted: { label: "", name: "Mute or unmute", className: "" },
-  louder: { label: "", name: "Increase volume", className: "" },
-  softer: { label: "", name: "Decrease volume", className: "" },
-  mark: { label: "", name: "Mark position", className: "" },
-  jump: { label: "", name: "Jump to marked position", className: "" },
-  settings: { label: "", name: "Open Speeder settings", className: "" }
-};
+/* From the shared table in settings-core.js (loaded first by the manifest).
+ * `label` is the fallback when ui-icons has no path for the action. */
+var controllerButtonDefs = (function() {
+  var defs = typeof vscGetButtonDefs === "function" ? vscGetButtonDefs() : {};
+  Object.keys(defs).forEach(function(id) {
+    defs[id] = {
+      label: defs[id].fallbackIcon,
+      name: defs[id].title,
+      className: defs[id].className
+    };
+  });
+  return defs;
+})();
 
 function createDefaultBinding(action, code, value) {
   return {
@@ -776,12 +792,7 @@ function applyControllerLocationToElement(controller, location) {
     top = "calc(100% - " + lift + "px)";
   }
   // If in fullscreen, move the controller down to avoid overlapping video titles
-  if (
-    document.fullscreenElement ||
-    document.webkitFullscreenElement ||
-    document.mozFullScreenElement ||
-    document.msFullscreenElement
-  ) {
+  if (getFullscreenElement(controller.ownerDocument)) {
     if (normalizedLocation.startsWith("top-")) {
       var insetTopFs = normalizeControllerMarginPx(
         tc.settings.controllerMarginTop,
@@ -792,27 +803,7 @@ function applyControllerLocationToElement(controller, location) {
   }
 
   controller.style.top = top;
-
-  var left = styles.left;
-  switch (normalizedLocation) {
-    case "top-left":
-    case "middle-left":
-    case "bottom-left":
-      left = "15px";
-      break;
-    case "top-right":
-    case "middle-right":
-    case "bottom-right":
-      left = "calc(100% - 10px)";
-      break;
-    case "top-center":
-    case "bottom-center":
-      left = "50%";
-      break;
-    default:
-      break;
-  }
-  controller.style.left = left;
+  controller.style.left = styles.left;
   controller.style.transform = styles.transform;
 
   applyControllerMargins(controller);
@@ -991,6 +982,7 @@ function normalizeStoredBinding(binding, fallbackCode) {
     action: binding.action,
     code: normalizedCode,
     shiftKey: binding.shiftKey === true,
+    altKey: binding.altKey === true,
     disabled: false,
     value: keyBindingUtils.sanitizeActionValue(
       binding.action,
@@ -1011,6 +1003,112 @@ function isValidSpeed(speed) {
 function sanitizeSpeed(speed, fallback) {
   var numericSpeed = Number(speed);
   return isValidSpeed(numericSpeed) ? numericSpeed : fallback;
+}
+
+/* This function identifies the video currently represented by a particular
+   <video> element.
+
+   getVideoSourceKey() is usually enough for this, but Youtube Shorts reuses
+   the same video element (and underlying blob URL) sometimes when it switches
+   between Shorts, so identifying a video just by its media URL can cause the
+   FPS estimate to be applied to other subsequent shorts that might actually
+   have a different FPS.
+
+   This function handles this problem by examining the YouTube Shorts renderer
+   and extracting the Short's identifier, and failing back to the page URL when
+   it needs to.
+
+   The fallback only needs the visually primary video when a renderer doesn't
+   have a usable Short link. Cache that selection across frame callbacks and
+   refresh it when navigation or media selection changes.
+*/
+var frameStepperShortPrimaryCache = {
+  href: null,
+  mediaCount: -1,
+  lastInteractedMedia: null,
+  video: null
+};
+
+function isFrameStepperShortPrimaryVideo(video) {
+  if (tc.mediaElements.length === 1) {
+    return tc.mediaElements[0] === video;
+  }
+
+  var cache = frameStepperShortPrimaryCache;
+  if (
+    cache.href !== location.href ||
+    cache.mediaCount !== tc.mediaElements.length ||
+    cache.lastInteractedMedia !== tc.lastInteractedMedia ||
+    !cache.video ||
+    !cache.video.isConnected ||
+    !cache.video.vsc
+  ) {
+    cache.href = location.href;
+    cache.mediaCount = tc.mediaElements.length;
+    cache.lastInteractedMedia = tc.lastInteractedMedia;
+    cache.video = getPrimaryVideoElement();
+  }
+  return cache.video === video;
+}
+
+function getFrameStepperIdentity(video) {
+  var source = getVideoSourceKey(video);
+  if (!isOnYouTube() || !/^\/shorts\//.test(location.pathname)) {
+    return source;
+  }
+  var renderer = video.closest && video.closest("ytd-reel-video-renderer");
+  var link = renderer && renderer.querySelector(
+    'a[href^="/shorts/"], a[href*="youtube.com/shorts/"]'
+  );
+  var match = null;
+  if (link) {
+    try {
+      match = new URL(link.href, location.href).pathname.match(/^\/shorts\/([^/?#]+)/);
+    } catch (_error) {}
+  }
+  // Some shorts reuse a blob URL for more than one short
+  // Fallback to the page URL only for the currently selected video
+  if (!match && (!renderer || isFrameStepperShortPrimaryVideo(video))) {
+    match = location.pathname.match(/^\/shorts\/([^/?#]+)/);
+  }
+  return match ? source + "|short:" + match[1] : source;
+}
+
+function isFrameAction(action) {
+  return action === "previousFrame" || action === "nextFrame";
+}
+
+function hasFrameButton(ids) {
+  return Array.isArray(ids) && ids.some(isFrameAction);
+}
+
+function frameSteppingConfigured() {
+  if (!frameStepper || !isSpeederActiveForCurrentPage()) return false;
+  var shortcuts = tc.settings.keyBindings || [];
+  if (shortcuts.some(function(binding) {
+    return isFrameAction(binding.action) && binding.disabled !== true &&
+      typeof binding.code === "string" && binding.code.length > 0;
+  })) {
+    return true;
+  }
+  if (hasFrameButton(tc.settings.controllerButtons)) return true;
+  if (tc.settings.showPopupControlBar !== false) {
+    return hasFrameButton(
+      tc.settings.popupMatchHoverControls !== false
+        ? tc.settings.controllerButtons
+        : tc.settings.popupControllerButtons
+    );
+  }
+  return false;
+}
+
+function syncFrameSteppingOnVideo(video) {
+  if (!frameStepper || !video || video.nodeName !== "VIDEO") return;
+  if (!frameSteppingConfigured()) {
+    frameStepper.dispose(video);
+    return;
+  }
+  frameStepper.start(video, getFrameStepperIdentity);
 }
 
 function getVideoSourceKey(video) {
@@ -1369,7 +1467,15 @@ function reconcileRememberedSpeedsAfterStaleWrite() {
   });
 }
 
+// storage.local is shared with normal windows and outlives a private window,
+// so the media addresses in the speed map must not be written from one. The
+// speeds still apply there until the page closes.
+function isPrivateWindow() {
+  return Boolean(chrome.extension && chrome.extension.inIncognitoContext);
+}
+
 function schedulePersistRememberedSpeeds(forceSave) {
+  if (isPrivateWindow()) return;
   if (!tc.settings.rememberSpeed && forceSave !== true) return;
   if (tc.pendingRememberedSpeedsSave !== null) return;
   if (tc.rememberedSpeedsWriteInFlight) {
@@ -1703,7 +1809,8 @@ function matchesKeyBinding(binding, event) {
     typeof binding.code === "string" &&
     binding.code.length > 0 &&
     binding.code === event.code &&
-    (binding.shiftKey === true) === event.shiftKey
+    (binding.shiftKey === true) === event.shiftKey &&
+    (binding.altKey === true) === event.altKey
   );
 }
 
@@ -1722,12 +1829,7 @@ function isMediaElement(node) {
 
 function isMediaSourceAttributeMutation(mutation, media) {
   if (!mutation || mutation.type !== "attributes" || !media) return false;
-  if (mutation.target === media) {
-    return (
-      mutation.attributeName === "src" ||
-      mutation.attributeName === "currentSrc"
-    );
-  }
+  if (mutation.target === media) return mutation.attributeName === "src";
   return Boolean(
     mutation.attributeName === "src" &&
       mutation.target &&
@@ -1760,7 +1862,7 @@ function observeMediaSourceNodes(media) {
   observer.observe(media, {
     attributes: true,
     subtree: true,
-    attributeFilter: ["src", "currentSrc"]
+    attributeFilter: ["src"]
   });
 }
 
@@ -1777,10 +1879,72 @@ function clearDeferredMediaCandidates() {
   vscDeferredMediaCandidates.clear();
 }
 
+function forgetPlayerChromeVerdict(node) {
+  if (!node) return;
+  vscPlayerChromeVerdicts.delete(node);
+  vscPlayerChromeSizes.delete(node);
+  if (vscPlayerChromeResizeObserver) {
+    vscPlayerChromeResizeObserver.unobserve(node);
+  }
+}
+
+function handlePlayerChromeResize(entries) {
+  entries.forEach(function(entry) {
+    var target = entry.target;
+    if (!target.isConnected) {
+      forgetPlayerChromeVerdict(target);
+      return;
+    }
+    var rect = entry.contentRect;
+    var size = rect ? rect.width + "x" + rect.height : "";
+    var previous = vscPlayerChromeSizes.get(target);
+    vscPlayerChromeSizes.set(target, size);
+    // The first notification after observe() only reports the current size.
+    if (previous !== undefined && previous !== size) {
+      vscPlayerChromeVerdicts.delete(target);
+    }
+  });
+}
+
+// Returns false when size changes cannot be observed; callers must not cache.
+function watchPlayerChromeSize(node) {
+  if (vscPlayerChromeSizes.has(node)) return true;
+  if (!vscPlayerChromeResizeObserver) {
+    if (typeof ResizeObserver !== "function") return false;
+    vscPlayerChromeResizeObserver = new ResizeObserver(handlePlayerChromeResize);
+  }
+  // Observing an already-observed target would queue another initial
+  // notification, so register each video once until it is forgotten.
+  vscPlayerChromeSizes.set(node, undefined);
+  vscPlayerChromeResizeObserver.observe(node);
+  return true;
+}
+
 function hasInteractivePlayerChrome(node) {
   if (!node || node.nodeName !== "VIDEO") return false;
   if (node.controls === true) return true;
 
+  var sourceKey = node.currentSrc || node.src || "";
+  var cached = vscPlayerChromeVerdicts.get(node);
+  if (
+    cached &&
+    cached.parent === node.parentElement &&
+    cached.sourceKey === sourceKey
+  ) {
+    return cached.value;
+  }
+  var value = measureInteractivePlayerChrome(node);
+  if (watchPlayerChromeSize(node)) {
+    vscPlayerChromeVerdicts.set(node, {
+      parent: node.parentElement,
+      sourceKey: sourceKey,
+      value: value
+    });
+  }
+  return value;
+}
+
+function measureInteractivePlayerChrome(node) {
   if (typeof node.closest === "function") {
     var knownPlayer = node.closest(
       ".html5-video-player, .video-js, .jwplayer, .plyr, " +
@@ -2013,19 +2177,11 @@ function flushPendingMediaCandidates() {
   });
 }
 
-function ensureControllerForMediaChild(node) {
-  if (!node || node.nodeType !== Node.ELEMENT_NODE) return null;
-  if (node.nodeName !== "SOURCE") return null;
-
-  var media = node.parentElement;
-  if (!isMediaElement(media)) return null;
-  return ensureController(media, media.parentElement || media.parentNode);
-}
-
 function removeController(node) {
   if (!node) return;
   vscDeferredMediaCandidates.delete(node);
   disconnectBootstrapMediaSourceObserver(node);
+  if (!node.isConnected) forgetPlayerChromeVerdict(node);
   if (!node.vsc) return;
   var controller = node.vsc;
   cleanupControllerFullscreenSettle(controller);
@@ -2079,14 +2235,11 @@ function scanNodeForMedia(node, parent, added) {
   } else if (node.nodeName === "SOURCE") {
     // Players such as Vidstack often connect an empty <video> and append its
     // <source> later. Retry the owning video when that source becomes usable.
+    // A removed <source> reports its former parent as the mutation target.
     var owningMedia = isMediaElement(parent)
       ? parent
       : node.parentElement;
-    if (owningMedia) {
-      ensureController(owningMedia, owningMedia.parentNode);
-    } else if (added) {
-      ensureControllerForMediaChild(node);
-    }
+    if (owningMedia) ensureController(owningMedia, owningMedia.parentNode);
   }
 
   // Use querySelectorAll instead of recursive child walking — the browser's
@@ -2111,13 +2264,15 @@ function scanNodeForMedia(node, parent, added) {
     added &&
     (!vscSupportsWeakRootReferences ||
       vscPageHooksSuspended || !window.vscPageShadowBridgeLoaded ||
-      vscDetachedShadowPending || Date.now() < vscDetachedShadowRecentUntil) &&
+      Date.now() < vscDetachedShadowRecentUntil) &&
     typeof node.querySelectorAll === "function"
   ) {
     // Without active page hooks, inserted subtrees remain our discovery signal.
-    // Active bridges only need this for detached roots or engines without WeakRef.
-    var discoveredRoots = rescanOpenShadowRoots(node, undefined, false);
-    vscDetachedShadowPending = Math.max(0, vscDetachedShadowPending - discoveredRoots);
+    // Active bridges only need this for engines without WeakRef, or briefly
+    // after a root was attached to a detached host (it is usually inserted
+    // right away). A time window, not a counter, so one never-inserted host
+    // cannot keep every insertion on the TreeWalk path forever.
+    rescanOpenShadowRoots(node, undefined, false);
   } else if (shadowRoot) {
     observeRoot(shadowRoot);
   }
@@ -2427,6 +2582,15 @@ function attachShadowBridgeListener(root) {
 
 function observeRoot(root) {
   if (!root || isSpeederControllerShadowRoot(root)) return;
+  if (isDiscoveryInactive()) {
+    // Remember the root without observing it, so reactivation can resume it.
+    // The document itself is rescanned via vscMediaDiscoveryDeactivated.
+    if (root.nodeType !== Node.DOCUMENT_NODE) {
+      trackObservedRoot(root);
+      trackSuspendedObservedRoot(root);
+    }
+    return;
+  }
   attachShadowBridgeListener(root);
 
   var isConnected = isObservedRootConnected(root);
@@ -2454,33 +2618,6 @@ function observeRoot(root) {
       scanRootForMedia(root);
     }
   }
-}
-
-function patchAttachShadow() {
-  if (
-    vscPageHooksSuspended || vscPageHooksInactive ||
-    window.vscAttachShadowPatched ||
-    typeof Element === "undefined" ||
-    typeof Element.prototype.attachShadow !== "function"
-  ) {
-    return;
-  }
-
-  var originalAttachShadow = Element.prototype.attachShadow;
-  vscAttachShadowDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "attachShadow");
-  vscAttachShadowWrapper = function() {
-    var shadowRoot = originalAttachShadow.apply(this, arguments);
-    try {
-      if (shadowRoot) {
-        observeRoot(shadowRoot);
-      }
-    } catch (error) {
-      log(`Unable to observe shadow root: ${error.message}`, 3);
-    }
-    return shadowRoot;
-  };
-  Element.prototype.attachShadow = vscAttachShadowWrapper;
-  window.vscAttachShadowPatched = true;
 }
 
 function markPageShadowBridgeReady() {
@@ -2515,7 +2652,6 @@ function installPageShadowBridge() {
       true
     );
     document.addEventListener("speeder-detached-shadow-root-attached", function() {
-      vscDetachedShadowPending += 1;
       vscDetachedShadowRecentUntil = Date.now() + 30000;
     }, true);
     document.addEventListener(
@@ -2608,6 +2744,7 @@ function startBoundedShadowFallback() {
     return setTimeout(function() {
       requestIdle(function() {
         if (!document.body || window.vscPageShadowBridgeLoaded) return;
+        if (isDiscoveryInactive()) return;
         rescanOpenShadowRoots(document, undefined, false);
       }, { timeout: 2000 });
     }, delay);
@@ -2616,7 +2753,7 @@ function startBoundedShadowFallback() {
 
 /* Log levels */
 function log(message, level) {
-  verbosity = tc.settings.logLevel;
+  var verbosity = tc.settings.logLevel;
   if (typeof level === "undefined") level = tc.settings.defaultLogLevel;
   if (verbosity >= level) {
     let prefix = "[VSC] ";
@@ -2710,7 +2847,6 @@ function hydrateRuntimeSettings(rawStorage, options) {
   ].forEach(function(key) {
     tc.settings[key] = storage[key];
   });
-  tc.settings.hideWithYouTubeControls = tc.settings.hideWithControls;
   tc.settings.controllerMarginTop = normalizeControllerMarginPx(
     storage.controllerMarginTop,
     getSharedDefault("controllerMarginTop", 0)
@@ -2735,6 +2871,11 @@ function hydrateRuntimeSettings(rawStorage, options) {
   tc.settings.controllerButtons = Array.isArray(storage.controllerButtons)
     ? storage.controllerButtons.slice()
     : getSharedDefault("controllerButtons", []);
+  tc.settings.popupControllerButtons = Array.isArray(storage.popupControllerButtons)
+    ? storage.popupControllerButtons.slice()
+    : getSharedDefault("popupControllerButtons", []);
+  tc.settings.popupMatchHoverControls = storage.popupMatchHoverControls !== false;
+  tc.settings.showPopupControlBar = storage.showPopupControlBar !== false;
 
   var addedDefaultBinding = false;
   addedDefaultBinding =
@@ -3027,13 +3168,13 @@ function finishStartupStorageWatch() {
   return changes;
 }
 
-// Patch attachShadow immediately — before any async operations — so we
-// catch shadow roots created while chrome.storage.sync.get is pending.
-// Sites like archive.org create Lit/LitElement shadow DOMs during page load;
-// waiting for the storage callback would miss them entirely.
+// Install the page-world bridge immediately — before any async operations — so
+// we catch shadow roots created while chrome.storage.sync.get is pending.
+// Sites like archive.org create Lit/LitElement shadow DOMs during page load.
+// Content scripts only see Xray-wrapped prototypes, so the attachShadow hook
+// must live in the page world (shadow-bridge.js) to observe page calls.
 if (!vscIsChallengeDocument) {
   watchChallengeResources();
-  patchAttachShadow();
   installPageShadowBridge();
 }
 
@@ -3054,7 +3195,6 @@ function loadInitialRuntimeSettings(attempt) {
       }
     });
   }
-  // patchAttachShadow() is now called at top-level before this callback
   // Add a listener for messages from the popup.
   // We use a global flag to ensure the listener is only attached once.
   if (!window.vscMessageListener) {
@@ -3353,13 +3493,54 @@ function getKeyBindings(action, what = "value") {
   }
 }
 
-function setKeyBindings(action, value) {
-  var binding = tc.settings.keyBindings.find(function(item) {
-    return item.action === action;
-  });
-  if (!binding) return false;
-  binding.value = value;
-  return true;
+// The controller's shadow root is open, so a <link> to a moz-extension:// URL
+// would expose the per-install UUID to the page (and require the stylesheet to
+// be web-accessible). Load the CSS text once from the content script instead.
+var vscShadowCssText = null;
+var vscShadowCssRequest = null;
+var vscPendingShadowStyles = new Set();
+// Until the real stylesheet arrives, keep the controller invisible rather than
+// flashing unstyled buttons over the video. The host is already positioned by
+// inject.css and its inline styles.
+var vscShadowCssPlaceholder = "#controller{visibility:hidden!important}";
+
+function loadControllerShadowCss() {
+  if (vscShadowCssText !== null || vscShadowCssRequest) return;
+  if (typeof fetch !== "function") return;
+  try {
+    vscShadowCssRequest = fetch(chrome.runtime.getURL("content/shadow.css"))
+      .then(function(response) {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.text();
+      })
+      .then(function(text) {
+        vscShadowCssText = text;
+        vscPendingShadowStyles.forEach(function(style) {
+          style.textContent = text;
+        });
+        vscPendingShadowStyles.clear();
+      })
+      .catch(function(error) {
+        // Let the next controller creation retry.
+        vscShadowCssRequest = null;
+        log(`Unable to load controller stylesheet: ${error.message}`, 3);
+      });
+  } catch (error) {
+    vscShadowCssRequest = null;
+    log(`Unable to load controller stylesheet: ${error.message}`, 3);
+  }
+}
+
+function createControllerShadowStyle(doc) {
+  var style = doc.createElement("style");
+  if (vscShadowCssText !== null) {
+    style.textContent = vscShadowCssText;
+    return style;
+  }
+  style.textContent = vscShadowCssPlaceholder;
+  vscPendingShadowStyles.add(style);
+  loadControllerShadowCss();
+  return style;
 }
 
 function createControllerButton(doc, action, label, className) {
@@ -3522,10 +3703,87 @@ function getControllerGeometryMount(mount) {
   return isShadowRootNode(mount) ? mount.host : mount;
 }
 
+// When the video is absolutely positioned inside a static mount, its size is
+// resolved against a positioned ancestor, not the mount. Making the mount
+// positioned would swap that containing block: on TikTok the mount is 0px tall,
+// so the video's height:100% collapses to 0 and only the still placeholder
+// stays visible while audio keeps playing. In that case our absolutely
+// positioned host, a sibling of the video, already shares the video's
+// containing block: measure against it and leave the mount alone.
+function getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) {
+  if (!video || !geometryMount || video.parentNode !== geometryMount) return null;
+  if (wrapper && wrapper.parentNode && wrapper.parentNode !== geometryMount) {
+    return null;
+  }
+  var win = (video.ownerDocument && video.ownerDocument.defaultView) || window;
+  if (win.getComputedStyle(geometryMount).position !== "static") return null;
+  if (win.getComputedStyle(video).position !== "absolute") return null;
+  var containingBlock = video.offsetParent;
+  if (!containingBlock || containingBlock === geometryMount) return null;
+  if (win.getComputedStyle(containingBlock).position === "static") return null;
+  return containingBlock;
+}
+
+function isDocumentLevelMount(element) {
+  var doc = element && element.ownerDocument;
+  return Boolean(
+    doc && (element === doc.body || element === doc.documentElement)
+  );
+}
+
+// Mirrors the common CSS rules that make an element the containing block of
+// its absolutely positioned descendants.
+function establishesAbsoluteContainingBlock(element, win) {
+  var style = win.getComputedStyle(element);
+  if (style.position && style.position !== "static") return true;
+  if (style.transform && style.transform !== "none") return true;
+  if (style.perspective && style.perspective !== "none") return true;
+  if (style.filter && style.filter !== "none") return true;
+  if (/\b(?:layout|paint|strict|content)\b/.test(style.contain || "")) {
+    return true;
+  }
+  return /\b(?:transform|perspective|filter)\b/.test(style.willChange || "");
+}
+
+// A host mounted on <body> or <html> (media not yet in the page, or the
+// insertion fallback) must not make that element positioned: it would move
+// the containing block of every absolutely positioned element of the page
+// that relies on the viewport, and the cleanup could not restore it while any
+// other controller exists, since every host lives inside <body>. Measure the
+// host against the containing block it already has instead: the nearest
+// document-level element that establishes one, else the initial containing
+// block (returned as null).
+function getDocumentMountContainingBlock(geometryMount, win) {
+  for (
+    var element = geometryMount;
+    element && element.nodeType === 1;
+    element = element.parentElement
+  ) {
+    if (establishesAbsoluteContainingBlock(element, win)) return element;
+  }
+  return null;
+}
+
+function getInitialContainingBlockRect(win) {
+  var root = win.document.documentElement;
+  var left = -(Number(win.scrollX) || 0);
+  var top = -(Number(win.scrollY) || 0);
+  var width = (root && root.clientWidth) || win.innerWidth || 0;
+  var height = (root && root.clientHeight) || win.innerHeight || 0;
+  return {
+    left: left,
+    top: top,
+    right: left + width,
+    bottom: top + height,
+    width: width,
+    height: height
+  };
+}
+
 function setNormalControllerMount(videoController, mount) {
   videoController.normalControllerMount = mount;
-  // Some site integrations deliberately use a sibling overlay (e.g. Apple
-  // TV's scrim). Only invalidate containment for mounts that owned the media.
+  // A fallback mount may not contain the media (e.g. a detached parent
+  // hint). Only invalidate containment for mounts that owned the media.
   videoController.normalMountContainedMedia = isComposedDescendant(
     videoController.video,
     getControllerGeometryMount(mount)
@@ -3685,7 +3943,19 @@ function positionControllerHost(wrapper, video, mount) {
     wrapper.style.setProperty("height", videoRect.height + "px", "important");
     return;
   }
-  var mountRect = geometryMount.getBoundingClientRect();
+  geometryMount =
+    getSharedOutOfFlowContainingBlock(video, geometryMount, wrapper) ||
+    geometryMount;
+  var hostWin =
+    (video.ownerDocument && video.ownerDocument.defaultView) || window;
+  var useInitialContainingBlock = false;
+  if (isDocumentLevelMount(geometryMount)) {
+    geometryMount = getDocumentMountContainingBlock(geometryMount, hostWin);
+    useInitialContainingBlock = !geometryMount;
+  }
+  var mountRect = useInitialContainingBlock
+    ? getInitialContainingBlockRect(hostWin)
+    : geometryMount.getBoundingClientRect();
   if (
     videoRect.width <= 0 ||
     videoRect.height <= 0 ||
@@ -3704,18 +3974,20 @@ function positionControllerHost(wrapper, video, mount) {
 
   // Convert viewport pixels back into the mount's CSS pixel space. This keeps
   // the overlay aligned even when a player or ancestor is scaled.
-  var mountWidth = geometryMount.offsetWidth || mountRect.width || 1;
-  var mountHeight = geometryMount.offsetHeight || mountRect.height || 1;
+  // The initial containing block is unscaled and already scroll-adjusted.
+  var box = useInitialContainingBlock ? {} : geometryMount;
+  var mountWidth = box.offsetWidth || mountRect.width || 1;
+  var mountHeight = box.offsetHeight || mountRect.height || 1;
   var scaleX = mountRect.width > 0 ? mountRect.width / mountWidth : 1;
   var scaleY = mountRect.height > 0 ? mountRect.height / mountHeight : 1;
   var left =
     (videoRect.left - mountRect.left) / scaleX -
-    (geometryMount.clientLeft || 0) +
-    (geometryMount.scrollLeft || 0);
+    (box.clientLeft || 0) +
+    (box.scrollLeft || 0);
   var top =
     (videoRect.top - mountRect.top) / scaleY -
-    (geometryMount.clientTop || 0) +
-    (geometryMount.scrollTop || 0);
+    (box.clientTop || 0) +
+    (box.scrollTop || 0);
 
   wrapper.style.setProperty("left", left + "px", "important");
   wrapper.style.setProperty("top", top + "px", "important");
@@ -3800,15 +4072,42 @@ function attachSharedViewportScrollTracking(win) {
   win.vscViewportScrollTrackingAttached = true;
 }
 
+// Only fullscreen/top-layer controllers need the multi-pass settle on resize;
+// in-page hosts are kept in shape by their ResizeObserver.
+function controllerNeedsFullscreenSettle(controller) {
+  var wrapper = controller.div;
+  if (!wrapper) return false;
+  if (getFullscreenElement(controller.video.ownerDocument)) return true;
+  return Boolean(
+    wrapper.classList.contains("vsc-fullscreen-popover") ||
+      isControllerPopoverOpen(wrapper) ||
+      (controller.controllerHostMount &&
+        controller.normalControllerMount &&
+        controller.controllerHostMount !== controller.normalControllerMount)
+  );
+}
+
 function attachSharedControllerResizeListener(win) {
   if (!win || win.vscControllerResizeListenerAttached) return;
+  var resizeTimer = null;
+  var settleAfterResize = function() {
+    resizeTimer = null;
+    tc.mediaElements.forEach(function(media) {
+      var controller = media && media.vsc;
+      if (!controller) return;
+      if (controllerNeedsFullscreenSettle(controller)) {
+        scheduleControllerFullscreenSettle(controller);
+      } else if (controller.controllerHostResetGeometry) {
+        controller.controllerHostResetGeometry();
+      }
+    });
+  };
   win.addEventListener(
     "resize",
     function() {
-      tc.mediaElements.forEach(function(media) {
-        var controller = media && media.vsc;
-        if (controller) scheduleControllerFullscreenSettle(controller);
-      });
+      // A drag-resize fires every frame; act once it pauses.
+      if (resizeTimer !== null) win.clearTimeout(resizeTimer);
+      resizeTimer = win.setTimeout(settleAfterResize, 150);
     },
     { passive: true }
   );
@@ -3867,7 +4166,12 @@ function setupControllerHostTracking(videoController, wrapper, mount) {
     frameId = win.requestAnimationFrame(update);
   };
 
-  if (!nativeMediaDocument && win.getComputedStyle(geometryMount).position === "static") {
+  if (
+    !nativeMediaDocument &&
+    !isDocumentLevelMount(geometryMount) &&
+    win.getComputedStyle(geometryMount).position === "static" &&
+    !getSharedOutOfFlowContainingBlock(videoController.video, geometryMount, wrapper)
+  ) {
     geometryMount.dataset.vscPositionOwner = "true";
     geometryMount.dataset.vscOriginalPosition =
       geometryMount.style.getPropertyValue("position");
@@ -3877,7 +4181,11 @@ function setupControllerHostTracking(videoController, wrapper, mount) {
     geometryMount.style.setProperty("position", "relative");
   }
 
-  if (!nativeMediaDocument && !createsControllerStackingContext(geometryMount)) {
+  if (
+    !nativeMediaDocument &&
+    !isDocumentLevelMount(geometryMount) &&
+    !createsControllerStackingContext(geometryMount)
+  ) {
     geometryMount.dataset.vscIsolationOwner = "true";
     geometryMount.dataset.vscOriginalIsolation =
       geometryMount.style.getPropertyValue("isolation");
@@ -4199,6 +4507,10 @@ function defineVideoController() {
     this.controllerLocation = normalizeControllerLocation(
       tc.settings.controllerLocation
     );
+    // The effective location setting this controller was last anchored from.
+    // P-cycling and dragging diverge from it on purpose; see
+    // refreshAllControllerGeometry.
+    this.anchoredLocationSetting = this.controllerLocation;
     this.structureSignature = getControllerStructureSignature();
     attachFullscreenListeners(target.ownerDocument);
 
@@ -4212,9 +4524,6 @@ function defineVideoController() {
         ? "policy"
         : "initial";
     this.mediaSourceKey = getVideoSourceKey(target);
-    if (!tc.settings.rememberSpeed && !tc.settings.forceLastSavedSpeed) {
-      setKeyBindings("reset", getKeyBindings("fast"));
-    }
 
     log("Explicitly setting playbackRate to: " + storedSpeed, 5);
     try {
@@ -4229,11 +4538,22 @@ function defineVideoController() {
       log("ERROR: Failed to create controller div!", 2);
       return;
     }
+    // a controller can be attached after the video has already started
+    syncFrameSteppingOnVideo(target);
 
     log(`Controller created and attached to DOM. Hidden: ${this.div.classList.contains("vsc-hidden")}`, 4);
 
     var mediaEventAction = function(event) {
       this.lastActivityAt = Date.now();
+      if (frameStepper && event.target.nodeName === "VIDEO") {
+        if (event.type === "loadstart" || event.type === "emptied") {
+          frameStepper.reset(event.target);
+        } else if (event.type === "pause" || event.type === "ended") {
+          frameStepper.stop(event.target);
+        } else if (["play", "playing", "loadeddata", "canplay"].includes(event.type)) {
+          syncFrameSteppingOnVideo(event.target);
+        }
+      }
       if (event.type === "emptied") {
         var sourceAvailable = hasUsableMediaSource(event.target);
         if (this.div) {
@@ -4273,10 +4593,6 @@ function defineVideoController() {
         applySourceTransitionPolicy(event.target, false);
         extendSpeedRestoreWindow(event.target);
 
-        if (!tc.settings.rememberSpeed && !tc.settings.forceLastSavedSpeed) {
-          setKeyBindings("reset", getKeyBindings("fast"));
-        }
-
         var playSpeed = sanitizeSpeed(resolveTargetSpeed(event.target), 1.0);
         if (Math.abs(event.target.playbackRate - playSpeed) > 0.01) {
           log("Play event: setting playbackRate to: " + playSpeed, 4);
@@ -4289,13 +4605,11 @@ function defineVideoController() {
       } else if (event.type === "pause") {
         extendSpeedRestoreWindow(event.target);
         this.stopSubtitleNudge();
-        tc.isNudging = false;
       } else if (event.type === "seeking") {
         extendSpeedRestoreWindow(event.target);
       } else if (event.type === "ended") {
         this.speedRestoreUntil = 0;
         this.stopSubtitleNudge();
-        tc.isNudging = false;
       } else if (event.type === "seeked") {
         extendSpeedRestoreWindow(event.target);
         var expectedSpeed = sanitizeSpeed(resolveTargetSpeed(event.target), 1.0);
@@ -4339,6 +4653,10 @@ function defineVideoController() {
       (this.handlePlay = mediaEventAction.bind(this))
     );
     target.addEventListener(
+      "playing",
+      (this.handlePlaying = mediaEventAction.bind(this))
+    );
+    target.addEventListener(
       "pause",
       (this.handlePause = mediaEventAction.bind(this))
     );
@@ -4359,6 +4677,7 @@ function defineVideoController() {
       mutations.forEach((mutation) => {
         if (isMediaSourceAttributeMutation(mutation, this.video)) {
           log("mutation of A/V element", 5);
+          if (frameStepper) frameStepper.reset(this.video);
           if (this.div) {
             this.stopSubtitleNudge();
             var sourceAvailable = hasUsableMediaSource(this.video);
@@ -4382,7 +4701,7 @@ function defineVideoController() {
     srcObserver.observe(target, {
       attributes: true,
       subtree: true,
-      attributeFilter: ["src", "currentSrc"]
+      attributeFilter: ["src"]
     });
     if (!target.paused && target.playbackRate !== 1.0)
       this.startSubtitleNudge();
@@ -4395,6 +4714,7 @@ function defineVideoController() {
       this.fullscreenPopoverToggle = null;
     }
     this.stopSubtitleNudge();
+    if (frameStepper) frameStepper.dispose(this.video);
     disableDirectFullscreenPopover(this);
     if (this.lifecycleReconcileFrame !== null) {
       var lifecycleWindow =
@@ -4461,6 +4781,7 @@ function defineVideoController() {
       this.video.removeEventListener("loadeddata", this.handleLoadedData);
       this.video.removeEventListener("canplay", this.handleCanPlay);
       this.video.removeEventListener("play", this.handlePlay);
+      this.video.removeEventListener("playing", this.handlePlaying);
       this.video.removeEventListener("pause", this.handlePause);
       this.video.removeEventListener("seeking", this.handleSeeking);
       this.video.removeEventListener("ended", this.handleEnded);
@@ -4517,8 +4838,8 @@ function defineVideoController() {
         return;
       }
 
-      // Set flag to prevent ratechange listener from interfering
-      tc.isNudging = true;
+      // Both the nudge and its revert fire async ratechange events; the
+      // suppression counter keeps them from being treated as external changes.
       suppressNextNudgeRateChanges(this, 2);
 
       // Cache values to avoid repeated property access
@@ -4532,7 +4853,6 @@ function defineVideoController() {
       try {
         this.video.playbackRate = targetSpeed + nudgeAmount;
       } catch (error) {
-        tc.isNudging = false;
         this.suppressedRateChangeCount = 0;
         this.stopSubtitleNudge();
         log(`Subtitle nudge failed: ${error.message}`, 3);
@@ -4549,8 +4869,6 @@ function defineVideoController() {
           this.suppressedRateChangeCount = 0;
           this.stopSubtitleNudge();
           log(`Subtitle nudge restore failed: ${error.message}`, 3);
-        } finally {
-          tc.isNudging = false;
         }
       });
 
@@ -4579,52 +4897,6 @@ function defineVideoController() {
     }
     // Clear the animation state, but PRESERVE targetSpeed so getDesiredSpeed
     // doesn't lose the user's intended speed if the site hijacks it.
-  };
-
-  tc.videoController.prototype.performImmediateNudge = function() {
-    if (
-      !isSubtitleNudgeSupported(this.video) ||
-      !isSubtitleNudgeEnabledForVideo(this.video) ||
-      !this.video ||
-      this.video.paused ||
-      this.video.playbackRate === 1.0 ||
-      document.hidden
-    ) {
-      return;
-    }
-
-    const targetRate = this.targetSpeed || this.video.playbackRate;
-    const nudgeAmount = Math.min(
-      0.1,
-      Math.max(0.000001, Number(tc.settings.subtitleNudgeAmount) || 0.001)
-    );
-
-    tc.isNudging = true;
-    suppressNextNudgeRateChanges(this, 2);
-    try {
-      this.video.playbackRate = targetRate + nudgeAmount;
-    } catch (error) {
-      tc.isNudging = false;
-      this.suppressedRateChangeCount = 0;
-      log(`Immediate subtitle nudge failed: ${error.message}`, 3);
-      return;
-    }
-
-    // Revert synchronously via microtask
-    Promise.resolve().then(() => {
-      try {
-        if (this.video) {
-          this.video.playbackRate = targetRate;
-        }
-      } catch (error) {
-        this.suppressedRateChangeCount = 0;
-        log(`Immediate subtitle nudge restore failed: ${error.message}`, 3);
-      } finally {
-        tc.isNudging = false;
-      }
-    });
-
-    log(`Immediate nudge performed at rate ${targetRate.toFixed(2)}`, 5);
   };
 
   tc.videoController.prototype.setupYouTubeAutoHide = function(wrapper) {
@@ -4816,10 +5088,7 @@ function defineVideoController() {
     // Normal mounts stay in the player stacking context; direct-video
     // fullscreen uses a popover in the browser top layer.
     var shadow = wrapper.attachShadow({ mode: "open" });
-    var shadowStylesheet = doc.createElement("link");
-    shadowStylesheet.rel = "stylesheet";
-    shadowStylesheet.href = chrome.runtime.getURL("content/shadow.css");
-    shadow.appendChild(shadowStylesheet);
+    shadow.appendChild(createControllerShadowStyle(doc));
 
     var controller = doc.createElement("div");
     controller.id = "controller";
@@ -4943,7 +5212,7 @@ function defineVideoController() {
       this.parent || this.video.parentElement || this.video.parentNode;
     var mountEl = getControllerMount(this.video) || parentEl;
 
-    log(`Inserting controller: parentEl=${!!parentEl}, hostname=${location.hostname}`, 4);
+    log(`Inserting controller: parentEl=${!!parentEl}`, 4);
 
     if (
       !mountEl ||
@@ -4957,37 +5226,10 @@ function defineVideoController() {
       return wrapper;
     }
 
+    // Use the same mount resolver as every later remount (lifecycle events,
+    // fullscreen sync); a constructor-only site override would be undone by
+    // the first media event anyway.
     try {
-      switch (true) {
-        case location.hostname === "www.amazon.com":
-        case location.hostname === "www.reddit.com":
-        case /hbogo\./.test(location.hostname):
-          mountEl = parentEl.parentElement || mountEl;
-          break;
-        case location.hostname === "www.facebook.com":
-          var facebookMount = parentEl;
-          for (var facebookDepth = 0; facebookDepth < 7; facebookDepth += 1) {
-            if (!facebookMount.parentElement) break;
-            facebookMount = facebookMount.parentElement;
-          }
-          mountEl = facebookMount || mountEl;
-          break;
-        case location.hostname === "tv.apple.com":
-          var appleRoot = parentEl.getRootNode();
-          var appleScrim =
-            appleRoot && appleRoot.querySelector
-              ? appleRoot.querySelector(".scrim")
-              : null;
-          mountEl = appleScrim || mountEl;
-          break;
-        case location.hostname === "www.youtube.com":
-        case location.hostname === "m.youtube.com":
-        case location.hostname === "music.youtube.com":
-          mountEl =
-            (parentEl.closest && parentEl.closest(".html5-video-player")) ||
-            mountEl;
-          break;
-      }
       mountEl.appendChild(wrapper);
       setNormalControllerMount(this, mountEl);
       setupControllerHostTracking(this, wrapper, mountEl);
@@ -5012,6 +5254,8 @@ function applySiteRuleOverrides() {
   function finishSiteRuleApplication(result) {
     tc.siteRuleAppliedHref = currentUrl;
     isSpeederActiveForCurrentPage();
+    // update frame-rate measurements after navigation or settings changes
+    if (frameStepper) tc.mediaElements.forEach(syncFrameSteppingOnVideo);
     if (
       (wasForceEnabled && !tc.settings.forceLastSavedSpeed) ||
       (wasRememberEnabled && !tc.settings.rememberSpeed)
@@ -5088,13 +5332,15 @@ function applySiteRuleOverrides() {
       overriddenActions.add(shortcut.action);
     });
 
-    // Keep global bindings that aren't overridden, add site-specific ones
-    tc.settings.keyBindings = tc.settings.keyBindings
-      .filter((binding) => !overriddenActions.has(binding.action))
+    // Site shortcuts go first: the keydown handler takes the first match, so
+    // on this site they win over a global binding that uses the same key.
+    tc.settings.keyBindings = matchedRule.shortcuts
+      .map((shortcut) => normalizeStoredBinding(shortcut))
+      .filter(Boolean)
       .concat(
-        matchedRule.shortcuts.map((shortcut) =>
-          normalizeStoredBinding(shortcut)
-        ).filter(Boolean)
+        tc.settings.keyBindings.filter(
+          (binding) => !overriddenActions.has(binding.action)
+        )
       );
   }
 
@@ -5102,6 +5348,8 @@ function applySiteRuleOverrides() {
 }
 
 function removeIneligibleMediaControllers() {
+  // Settings or the route changed; re-measure player chrome on the next check.
+  vscPlayerChromeVerdicts = new WeakMap();
   tc.mediaElements.slice().forEach(function(media) {
     if (!media) return;
     if (media.nodeName === "AUDIO" && !tc.settings.audioBoolean) {
@@ -5117,10 +5365,24 @@ function removeIneligibleMediaControllers() {
 
 /** Apply current tc.settings controller layout/opacity to every attached controller (after site rules). */
 function refreshAllControllerGeometry() {
+  var settingLocation = normalizeControllerLocation(
+    tc.settings.controllerLocation
+  );
   tc.mediaElements.forEach(function(video) {
     if (!video || !video.vsc) return;
-    applyControllerLocation(video.vsc, tc.settings.controllerLocation);
     var controllerEl = getControllerElement(video.vsc);
+    if (video.vsc.anchoredLocationSetting !== settingLocation) {
+      // A changed setting (options, site rule, route) wins over a P-cycled
+      // or dragged position. Otherwise this runs on every navigation signal
+      // and must not undo the user's per-controller placement.
+      video.vsc.anchoredLocationSetting = settingLocation;
+      applyControllerLocation(video.vsc, settingLocation);
+    } else if (controllerEl && controllerEl.dataset.positionMode === "manual") {
+      applyControllerMargins(controllerEl);
+    } else {
+      // Margins or the fullscreen offset may have changed; keep the anchor.
+      applyControllerLocation(video.vsc, video.vsc.controllerLocation);
+    }
     if (controllerEl) {
       controllerEl.style.opacity = String(tc.settings.controllerOpacity);
     }
@@ -5220,7 +5482,6 @@ function setupListener(root) {
   root.addEventListener(
     "ratechange",
     function(event) {
-      if (tc.isNudging) return;
       var video = event.target;
       if (!video || typeof video.playbackRate === "undefined" || !video.vsc)
         return;
@@ -5359,62 +5620,86 @@ function isEditableShortcutTarget(event) {
   });
 }
 
+// YouTube has its own M (mute), K and Space (play/pause) keys. When the same
+// key is bound to the same toggle in Speeder, both would run and cancel out.
+function isDuplicateYouTubeToggle(action, event) {
+  if (!isOnYouTube() || event.shiftKey || event.altKey) return false;
+  if (action === "muted") return event.code === "KeyM";
+  if (action === "pause") {
+    return event.code === "KeyK" || event.code === "Space";
+  }
+  return false;
+}
+
 function attachKeydownListeners(doc) {
   // Content scripts already run in every frame. Keeping each listener scoped
   // to its own frame avoids duplicate shortcuts and stale iframe ownership.
-  var docs = [doc];
+  var keyTarget = doc.defaultView || doc;
+  if (keyTarget.vscKeydownListenerAttached) return;
+  // Keys whose press was kept from the page. Their release has to stay hidden
+  // too: YouTube plays or pauses when Space is released, not when it's pressed.
+  var blockedKeyCodes = new Set();
+  keyTarget.addEventListener(
+    "keydown",
+    function(event) {
+      if (!tc.runtimeSettingsHydrated) return;
+      if (
+        // Alt and Shift are part of a binding; Ctrl/Cmd combos belong to
+        // the browser.
+        !event.getModifierState ||
+        event.getModifierState("Control") ||
+        event.getModifierState("Fn") ||
+        event.getModifierState("Meta") ||
+        event.getModifierState("Hyper") ||
+        event.getModifierState("OS")
+      ) {
+        return;
+      }
 
-  docs.forEach(function(keyDoc) {
-    var keyTarget = keyDoc.defaultView || keyDoc;
-    if (keyTarget.vscKeydownListenerAttached) return;
-    keyTarget.addEventListener(
-      "keydown",
-      function(event) {
-        if (!tc.runtimeSettingsHydrated) return;
-        if (
-          !event.getModifierState ||
-          event.getModifierState("Alt") ||
-          event.getModifierState("Control") ||
-          event.getModifierState("Fn") ||
-          event.getModifierState("Meta") ||
-          event.getModifierState("Hyper") ||
-          event.getModifierState("OS")
-        ) {
-          return;
-        }
+      // Cheapest rejection first: most keystrokes match no binding, so skip
+      // the site-rule check and composedPath walk for them.
+      var item = tc.settings.keyBindings.find(function(binding) {
+        return matchesKeyBinding(binding, event);
+      });
+      if (!item) return;
+      if (!isSpeederActiveForCurrentPage()) return;
+      if (isEditableShortcutTarget(event)) return;
 
-        if (isEditableShortcutTarget(event)) return;
+      if (!tc.mediaElements.length) {
+        rescanShadowRootsForAction();
+        if (!tc.mediaElements.length) return;
+      }
+      runAction(item.action, item.value, event);
 
-        if (
-          !isSpeederActiveForCurrentPage()
-        ) {
-          return;
-        }
-
-        var item = tc.settings.keyBindings.find(function(binding) {
-          return matchesKeyBinding(binding, event);
-        });
-
-        if (item) {
-          if (!tc.mediaElements.length) {
-            rescanShadowRootsForAction();
-            if (!tc.mediaElements.length) return;
-          }
-          runAction(item.action, item.value, event);
-
-          // The per-site "Block site from capturing keypress" option owns
-          // propagation. Speeder still runs unblocked shortcuts, but the page
-          // can receive them too when the user left that option off.
-          if (item.force === true || item.force === "true") {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-          }
-        }
-      },
-      true
-    );
-    keyTarget.vscKeydownListenerAttached = true;
+      // The per-site "Block site from capturing keypress" option owns
+      // propagation. Speeder still runs unblocked shortcuts, but the page
+      // can receive them too when the user left that option off.
+      if (
+        item.force === true ||
+        item.force === "true" ||
+        isDuplicateYouTubeToggle(item.action, event)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        blockedKeyCodes.add(event.code);
+      }
+    },
+    true
+  );
+  keyTarget.addEventListener(
+    "keyup",
+    function(event) {
+      if (!blockedKeyCodes.delete(event.code)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+  // A key released in another window or tab never sends its keyup here.
+  keyTarget.addEventListener("blur", function(event) {
+    if (event.target === keyTarget) blockedKeyCodes.clear();
   });
+  keyTarget.vscKeydownListenerAttached = true;
 }
 
 function attachMediaTargetTracking(doc) {
@@ -5567,6 +5852,7 @@ function attachMutationObserver(root) {
             if (!media || media.isConnected) return;
             vscDeferredMediaCandidates.delete(media);
             disconnectBootstrapMediaSourceObserver(media);
+            forgetPlayerChromeVerdict(media);
           });
           reconcileObservedRootConnections(
             getObservedRootDocument(root),
@@ -5632,6 +5918,8 @@ function attachMediaDetectionListeners(root) {
   var handleDetectedMedia = function(event) {
     var target = event.target;
     if (!isMediaElement(target)) return;
+    // A (re)load can swap the player around the element; re-measure its chrome.
+    if (event.type === "loadstart") vscPlayerChromeVerdicts.delete(target);
 
     var existingController = target.vsc;
     var geometryMount =
@@ -5746,17 +6034,16 @@ function reconcileAfterNavigation(doc, forceDiscovery) {
     return;
   }
 
-  observeRoot(doc);
-  resumeSuspendedObservedRoots(doc);
   if (!isActive) {
-    clearDeferredMediaCandidates();
-    tc.mediaElements.slice().forEach(function(media) {
-      removeController(media);
-    });
+    deactivateMediaDiscovery(doc);
     vscInitializedDocuments.add(doc);
     return;
   }
 
+  // Resuming roots parked while inactive rescans them, so media inserted while
+  // disabled is found even when this route needs no full discovery.
+  observeRoot(doc);
+  resumeSuspendedObservedRoots(doc);
   removeIneligibleMediaControllers();
   var discoveryScopeExpanded = Boolean(
     !wasActive ||
@@ -5767,9 +6054,11 @@ function reconcileAfterNavigation(doc, forceDiscovery) {
   var needsFullDiscovery = Boolean(
     forceDiscovery ||
       discoveryScopeExpanded ||
+      vscMediaDiscoveryDeactivated ||
       !vscInitializedDocuments.has(doc) ||
       !window.vscPageShadowBridgeLoaded
   );
+  vscMediaDiscoveryDeactivated = false;
 
   if (needsFullDiscovery) {
     scanRootForMedia(doc);
@@ -5778,6 +6067,7 @@ function reconcileAfterNavigation(doc, forceDiscovery) {
     Array.from(vscDeferredMediaCandidates).forEach(function(media) {
       if (!media || !media.isConnected) {
         vscDeferredMediaCandidates.delete(media);
+        forgetPlayerChromeVerdict(media);
         return;
       }
       ensureController(media, media.parentElement || media.parentNode);
@@ -5834,31 +6124,31 @@ function initializeNow(doc, forceReinit = false) {
   if (tc.siteRuleAppliedHref !== location.href) applySiteRuleOverrides();
   var isActive = isSpeederActiveForCurrentPage();
 
-  // Keep observing while inactive so dynamically-created media/shadow roots
-  // are available to the next forced SPA rescan, but remove stale controls.
-  observeRoot(doc);
-  resumeSuspendedObservedRoots(doc);
+  // Leave disabled pages untouched. Navigation listeners and the location
+  // watch stay alive; every reactivation path (settings reload, tab un-pause,
+  // SPA route) re-enters here or reconcileAfterNavigation and resumes roots.
   if (!isActive) {
-    clearDeferredMediaCandidates();
-    tc.mediaElements.slice().forEach(function(video) {
-      removeController(video);
-    });
+    deactivateMediaDiscovery(doc);
     vscInitializedDocuments.add(doc);
     return;
   }
 
+  var rediscoverAfterInactive = vscMediaDiscoveryDeactivated;
+  vscMediaDiscoveryDeactivated = false;
+  observeRoot(doc);
+  resumeSuspendedObservedRoots(doc);
   removeIneligibleMediaControllers();
+  // Warm the stylesheet so the first controller is rarely created unstyled.
+  loadControllerShadowCss();
 
-  if (!doc.body.classList.contains("vsc-initialized")) {
-    doc.body.classList.add("vsc-initialized");
-  }
   attachKeydownListeners(doc);
   attachMediaTargetTracking(doc);
 
-  if (forceReinit) {
+  if (forceReinit || rediscoverAfterInactive) {
     log("Force re-initialization requested", 4);
     // A root is normally scanned only once. A user-requested rescan must also
-    // revisit media that was present but source-less during the initial scan.
+    // revisit media that was present but source-less during the initial scan,
+    // and reactivation must find media inserted while observers were parked.
     scanRootForMedia(doc);
     rescanObservedMediaRoots(doc);
     refreshAllControllerGeometry();
@@ -6084,6 +6374,8 @@ function runAction(action, value, e) {
     const userDrivenActionsThatShowController = [
       "rewind",
       "advance",
+      "previousFrame",
+      "nextFrame",
       "faster",
       "slower",
       "louder",
@@ -6110,7 +6402,6 @@ function runAction(action, value, e) {
     ) {
       showController(controller, 2000, true);
     }
-    if (v.classList.contains("vsc-cancelled")) return;
     const numValue = keyBindingUtils.sanitizeActionValue(
       action,
       value,
@@ -6124,6 +6415,13 @@ function runAction(action, value, e) {
       case "advance":
         extendSpeedRestoreWindow(v);
         v.currentTime += numValue;
+        break;
+      case "previousFrame":
+      case "nextFrame":
+        if (frameStepper && v.nodeName === "VIDEO") {
+          frameStepper.step(v, action === "nextFrame" ? 1 : -1,
+            getFrameStepperIdentity);
+        }
         break;
       case "faster":
         var fasterStep = numValue;

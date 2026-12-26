@@ -319,9 +319,9 @@ describe("durable playback-speed intent", () => {
     expect(window.tc.settings.rememberSpeed).toBe(true);
     expect(video.playbackRate).toBe(1.8);
 
+    // Setting the rate queues its own ratechange event, as in Firefox.
     video.playbackRate = 1;
-    video.dispatchEvent(new Event("ratechange"));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect(video.playbackRate).toBe(1.8);
   });
 

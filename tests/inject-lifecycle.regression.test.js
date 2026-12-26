@@ -1288,8 +1288,16 @@ describe("inject.js media/controller lifecycle regressions", () => {
     evaluateScript("extension/content/shadow-bridge.js");
 
     const { mount, video, controller, wrapper } = createControlledVideo();
-    wrapper.showPopover = vi.fn();
-    wrapper.hidePopover = vi.fn();
+    // jsdom matches :popover-open but has no showPopover, so track it here.
+    let popoverOpen = false;
+    const matches = wrapper.matches;
+    wrapper.matches = function(selector) {
+      return selector === ":popover-open"
+        ? popoverOpen
+        : matches.call(this, selector);
+    };
+    wrapper.showPopover = vi.fn(() => (popoverOpen = true));
+    wrapper.hidePopover = vi.fn(() => (popoverOpen = false));
     await video.requestFullscreen({ navigationUI: "hide" });
     document.dispatchEvent(new Event("fullscreenchange"));
 

@@ -9,7 +9,7 @@
     "build:site": "node scripts/build-site.mjs _site"
   },
   "devDependencies": {
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "lucide-static": "1.7.0",
     "marked": "18.4.4",
     "vitest": "^4.1.12"

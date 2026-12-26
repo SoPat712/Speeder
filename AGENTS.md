@@ -109,9 +109,11 @@ Shared scripts load in the order listed under `content_scripts` in
   release branches written only by the release scripts: `main` gets one
   squashed commit per stable release, so its history doesn't share commits with
   `dev`.
-- Commit messages use Conventional Commits with a scope, e.g.
-  `fix(content): …`, `feat(options): …`, `test(browser): …`, and a body
-  explaining the cause and the fix.
+- Every commit subject follows Conventional Commits: `type(scope): summary`,
+  e.g. `fix(content): …`, `feat(options): …`, `test(browser): …`. The type is
+  one of `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`,
+  `chore` or `revert`; the scope is optional. A breaking change gets `!` after
+  the type or scope. The body says why the change is needed.
 - Releases (`scripts/deploy-beta.sh`, `scripts/deploy-amo-stable.sh`) bump
   `manifest.json`, tag, and let CI sign and publish to addons.mozilla.org. Only
   the maintainer runs them. Don't bump the version in a pull request.

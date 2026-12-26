@@ -1,13 +1,14 @@
 {
   "name": "Speeder",
   "short_name": "Speeder",
-  "version": "6.1.1.0",
+  "version": "6.1.2.0",
   "manifest_version": 2,
   "description": "Speed up, slow down, advance and rewind HTML5 audio/video with shortcuts (New and improved version of \"Video Speed Controller\")",
   "homepage_url": "https://github.com/SoPat712/speeder",
   "browser_specific_settings": {
     "gecko": {
       "id": "{ed860648-f54f-4dc9-9a0d-501aec4313f5}",
+      "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": [
           "none"
@@ -69,12 +70,12 @@
         "shared/settings-core.js",
         "shared/site-rules.js",
         "shared/ui-icons.js",
+        "shared/frame-stepper.js",
         "content/inject.js"
       ]
     }
   ],
   "web_accessible_resources": [
-    "content/shadow-bridge.js",
-    "content/shadow.css"
+    "content/shadow-bridge.js"
   ]
 }

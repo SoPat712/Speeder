@@ -8,7 +8,9 @@ const {
 function bootInject(options) {
   const config = options || {};
 
-  loadHtmlString("<!doctype html><html><body></body></html>");
+  loadHtmlString("<!doctype html><html><body></body></html>", {
+    url: config.url
+  });
 
   const chrome = createChromeMock({
     syncData: config.syncData,
@@ -194,6 +196,69 @@ describe("inject.js helper logic", () => {
     expect(wrapper.style.getPropertyPriority("width")).toBe("important");
   });
 
+  it("leaves a static mount alone when an absolute video sizes against an outer player", async () => {
+    bootInject();
+    await flushAsyncWork(3);
+
+    // TikTok-style layout: the video is absolutely positioned with height:100%
+    // against an outer positioned player, inside a 0px-tall static parent.
+    // Making that parent relative would collapse the video to 0px.
+    const player = document.createElement("div");
+    player.style.position = "relative";
+    const mount = document.createElement("div");
+    mount.style.position = "static";
+    const video = document.createElement("video");
+    video.style.position = "absolute";
+    const wrapper = document.createElement("div");
+    wrapper.className = "vsc-controller";
+    mount.append(video, wrapper);
+    player.appendChild(mount);
+    document.body.appendChild(player);
+
+    Object.defineProperty(video, "offsetParent", { value: player });
+    Object.defineProperties(player, {
+      offsetWidth: { value: 400 },
+      offsetHeight: { value: 700 }
+    });
+    player.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 750,
+      width: 400,
+      height: 700
+    });
+    mount.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 50,
+      width: 400,
+      height: 0
+    });
+    video.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 750,
+      width: 400,
+      height: 700
+    });
+
+    const controller = { video, div: wrapper, normalControllerMount: mount };
+    window.setupControllerHostTracking(controller, wrapper, mount);
+
+    expect(mount.style.position).toBe("static");
+    expect(mount.dataset.vscPositionOwner).toBeUndefined();
+    expect(wrapper.classList.contains("vsc-geometry-hidden")).toBe(false);
+    expect(wrapper.style.getPropertyValue("left")).toBe("0px");
+    expect(wrapper.style.getPropertyValue("top")).toBe("0px");
+    expect(wrapper.style.getPropertyValue("width")).toBe("400px");
+    expect(wrapper.style.getPropertyValue("height")).toBe("700px");
+
+    controller.controllerHostCleanup();
+  });
+
   it("does not mount the controller outside a player stacking boundary", async () => {
     bootInject();
     await flushAsyncWork(3);
@@ -326,6 +391,114 @@ describe("inject.js helper logic", () => {
     expect(video.vsc).toBeDefined();
     expect(video.vsc.div).toBeDefined();
   });
+
+  it("matches Alt and Alt+Shift bindings exactly and leaves Ctrl/Cmd combos alone", async () => {
+    bootInject({
+      syncData: {
+        keyBindings: [
+          { action: "faster", code: "KeyD", value: 0.1 },
+          { action: "slower", code: "KeyS", value: 0.1 },
+          { action: "rewind", code: "KeyD", altKey: true, value: 5 },
+          { action: "advance", code: "KeyD", altKey: true, shiftKey: true, value: 5 },
+          { action: "fast", code: "KeyF", altKey: true, value: 2 }
+        ]
+      }
+    });
+    await flushAsyncWork(3);
+
+    const binding = (init) => {
+      const event = new KeyboardEvent("keydown", Object.assign({ code: "KeyD" }, init));
+      const match = window.tc.settings.keyBindings.find((item) =>
+        window.matchesKeyBinding(item, event)
+      );
+      return match ? match.action : null;
+    };
+    expect(binding({ key: "d" })).toBe("faster");
+    expect(binding({ key: "∂", altKey: true })).toBe("rewind");
+    expect(binding({ key: "Î", altKey: true, shiftKey: true })).toBe("advance");
+    expect(binding({ key: "D", shiftKey: true })).toBeNull();
+
+    const video = document.createElement("video");
+    video.src = "https://example.org/alt.mp4";
+    document.body.appendChild(video);
+    window.ensureController(video, document.body);
+    const press = (init) =>
+      video.dispatchEvent(new KeyboardEvent("keydown", Object.assign(
+        { key: "d", code: "KeyD", bubbles: true, cancelable: true }, init
+      )));
+
+    press({});
+    expect(video.playbackRate).toBeCloseTo(1.1, 5);
+    press({ ctrlKey: true });
+    press({ metaKey: true });
+    press({ ctrlKey: true, altKey: true });
+    expect(video.playbackRate).toBeCloseTo(1.1, 5);
+    press({ key: "\u0192", code: "KeyF", altKey: true });
+    expect(video.playbackRate).toBeCloseTo(2, 5);
+  });
+
+  it("lets a site rule shortcut win over a global binding on the same key", async () => {
+    bootInject({
+      syncData: {
+        keyBindings: [
+          { action: "faster", code: "KeyD", value: 0.1 },
+          { action: "slower", code: "KeyS", value: 0.1 }
+        ]
+      }
+    });
+    await flushAsyncWork(3);
+
+    window.tc.settings.siteRules = [
+      {
+        pattern: "example.org",
+        shortcuts: [{ action: "rewind", code: "KeyD", value: 5 }]
+      }
+    ];
+    window.captureSiteRuleBase();
+    window.applySiteRuleOverrides();
+
+    const event = new KeyboardEvent("keydown", { key: "d", code: "KeyD" });
+    const match = window.tc.settings.keyBindings.find((binding) =>
+      window.matchesKeyBinding(binding, event)
+    );
+    expect(match).toMatchObject({ action: "rewind", value: 5 });
+    expect(
+      window.tc.settings.keyBindings.map((binding) => binding.action)
+    ).toEqual(expect.arrayContaining(["faster", "slower"]));
+  });
+
+  it.each([
+    ["https://www.youtube.com/watch?v=abc", "muted", "KeyM", "m", 0],
+    ["https://www.youtube.com/watch?v=abc", "pause", "KeyK", "k", 0],
+    ["https://www.youtube.com/watch?v=abc", "pause", "Space", " ", 0],
+    ["https://www.youtube.com/watch?v=abc", "muted", "KeyU", "u", 1],
+    ["https://www.youtube.com/watch?v=abc", "faster", "KeyM", "m", 1],
+    ["https://example.org/watch", "muted", "KeyM", "m", 1]
+  ])(
+    "on %s, %s bound to %s (%s) reaches the page %i times",
+    async (url, action, code, key, pageKeydowns) => {
+      bootInject({
+        url,
+        syncData: { keyBindings: [{ action, code, value: 0.1, force: false }] }
+      });
+      await flushAsyncWork(3);
+      const video = document.createElement("video");
+      video.src = "https://example.org/toggle.mp4";
+      video.play = vi.fn(() => Promise.resolve());
+      document.body.appendChild(video);
+      window.ensureController(video, document.body);
+      let seen = 0;
+      document.body.addEventListener("keydown", () => (seen += 1));
+
+      video.dispatchEvent(
+        new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true })
+      );
+
+      expect(seen).toBe(pageKeydowns);
+      if (action === "muted") expect(video.muted).toBe(true);
+      if (action === "pause") expect(video.play).toHaveBeenCalledOnce();
+    }
+  );
 
   it("only blocks page key handlers when the shortcut force option is enabled", async () => {
     bootInject({

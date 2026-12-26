@@ -196,6 +196,20 @@ describe("durable playback-speed intent", () => {
     );
   });
 
+  it("keeps speeds from a private window out of local storage", async () => {
+    vi.useFakeTimers();
+    const chrome = bootInject({ lastSpeed: 1.25, rememberSpeed: true });
+    chrome.extension = { inIncognitoContext: true };
+    const video = await createVideo();
+
+    window.setSpeed(video, 1.6, false, true);
+    await vi.advanceTimersByTimeAsync(1200);
+
+    expect(chrome.storage.local._dump().rememberedSpeeds).toBeUndefined();
+    // The page itself still remembers it.
+    expect(window.getRememberedSpeed(video)).toBe(1.6);
+  });
+
   it("hydrates per-source speed before creating the first controller", async () => {
     bootInject(
       { lastSpeed: 1.8, rememberSpeed: true },

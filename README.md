@@ -2,6 +2,10 @@
 
 [![Add to Firefox](https://img.shields.io/badge/Add%20to-Firefox-orange?logo=firefox&logoColor=white)](https://addons.mozilla.org/firefox/addon/speeder/)
 
+Website: [projects.joshpatra.me/Speeder](https://projects.joshpatra.me/Speeder/), with
+[guides](https://projects.joshpatra.me/Speeder/docs/) and a
+[privacy page](https://projects.joshpatra.me/Speeder/privacy/).
+
 ## The science of accelerated playback
 
 **TL;DR: faster playback translates to better engagement and retention.**
@@ -61,14 +65,16 @@ and choose an action from "Add shortcut…".
 <img width="1760" height="1330" alt="image" src="https://github.com/user-attachments/assets/32e814dd-93ea-4943-8ec9-3eca735447ac" />
 
 Some sites may assign other functionality to one of the assigned shortcut keys.
-You can record `Shift+<shortcut>` as a separate, exact binding, or use a site
-rule to block the site from capturing a particular Speeder shortcut. Shift is
-not applied automatically to an unshifted binding.
+You can record `Shift+<key>`, `Alt+<key>` or `Alt+Shift+<key>` (Option on Mac)
+as separate, exact bindings, or use a site rule to block the site from
+capturing a particular Speeder shortcut. Modifiers are never applied
+automatically, so `S` and `Alt+S` are different shortcuts. Ctrl and Cmd
+combinations are left to the browser.
 
 ## Privacy & security
 
-Speeder makes no network requests: icons and other assets are bundled with the
-extension. Settings stay in Firefox extension storage; Firefox manages settings
+Speeder doesn't collect anything about you, and its icons and other assets are
+bundled with the extension. Settings stay in Firefox extension storage; Firefox manages settings
 sync. External support and documentation links open only when clicked.
 
 On YouTube, Firefox's `wrappedJSObject` lets Speeder call the page player's speed,
@@ -83,6 +89,11 @@ not guarantee compatibility with every challenge page.
 Disabling Speeder for a site (or globally) also removes its page API hooks, so a
 disabled page runs without any Speeder changes to page-visible APIs.
 
+To report a security or privacy issue privately, email
+[speeder@joshpatra.me](mailto:speeder@joshpatra.me) instead of opening a public
+issue. For bugs and feature requests, use
+[GitHub issues](https://github.com/SoPat712/Speeder/issues).
+
 ## Development
 
 The unpacked extension root is `extension/`. Load that directory in
@@ -93,6 +104,9 @@ npm test
 npm run build:lucide # regenerate bundled icons after installing dependencies
 npx --yes web-ext@10.6.0 lint --source-dir extension
 ```
+
+See [AGENTS.md](AGENTS.md) for the project layout, test conventions and how to
+send changes.
 
 ## FAQ
 

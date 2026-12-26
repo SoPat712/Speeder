@@ -476,7 +476,7 @@ describe("inject.js helper logic", () => {
     ["https://example.org/watch", "muted", "KeyM", "m", 1]
   ])(
     "on %s, %s bound to %s (%s) reaches the page %i times",
-    async (url, action, code, key, pageKeydowns) => {
+    async (url, action, code, key, pageEvents) => {
       bootInject({
         url,
         syncData: { keyBindings: [{ action, code, value: 0.1, force: false }] }
@@ -487,14 +487,21 @@ describe("inject.js helper logic", () => {
       video.play = vi.fn(() => Promise.resolve());
       document.body.appendChild(video);
       window.ensureController(video, document.body);
-      let seen = 0;
-      document.body.addEventListener("keydown", () => (seen += 1));
+      const seen = { keydown: 0, keyup: 0 };
+      const press = (type) =>
+        video.dispatchEvent(
+          new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true })
+        );
+      document.body.addEventListener("keydown", () => (seen.keydown += 1));
+      document.body.addEventListener("keyup", () => (seen.keyup += 1));
 
-      video.dispatchEvent(
-        new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true })
-      );
+      press("keydown");
+      press("keyup");
+      expect(seen).toEqual({ keydown: pageEvents, keyup: pageEvents });
 
-      expect(seen).toBe(pageKeydowns);
+      // Only the release that belongs to a blocked press is kept from the page.
+      press("keyup");
+      expect(seen.keyup).toBe(pageEvents + 1);
       if (action === "muted") expect(video.muted).toBe(true);
       if (action === "pause") expect(video.play).toHaveBeenCalledOnce();
     }

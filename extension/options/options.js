@@ -2319,6 +2319,11 @@ document.addEventListener("DOMContentLoaded", function () {
     .getElementById("addSiteRule")
     .addEventListener("click", function () {
       createSiteRule(null);
+      // Built-in and saved rules start collapsed, but a new one is there to be
+      // filled in.
+      var ruleEl = document.querySelector("#siteRulesContainer").lastElementChild;
+      setSiteRuleExpandedState(ruleEl, true);
+      ruleEl.querySelector(".site-pattern").focus();
     });
 
   function eventCaller(event, className, funcName) {

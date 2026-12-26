@@ -425,6 +425,19 @@ describe("options.js", () => {
     ]);
   });
 
+  it("opens a new site rule for editing", async () => {
+    bootOptions();
+    await flushAsyncWork(3);
+
+    document.getElementById("addSiteRule").click();
+
+    const rules = Array.from(document.querySelectorAll(".site-rule"));
+    const added = rules.pop();
+    expect(added.classList.contains("collapsed")).toBe(false);
+    expect(document.activeElement).toBe(added.querySelector(".site-pattern"));
+    expect(rules.every((rule) => rule.classList.contains("collapsed"))).toBe(true);
+  });
+
   it("reloads on external storage changes and ignores its own saves", async () => {
     vi.useFakeTimers();
     const chrome = bootOptions({ syncData: { rememberSpeed: true } });

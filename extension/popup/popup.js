@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", function () {
     })
   );
   var renderToken = 0;
+  var statusDescribesPage = false;
   var forceLastSavedSpeedControlledBySiteRule = null;
   var selectedFrameToken = null;
   var shortcutTargetMode = "closest";
@@ -525,7 +526,9 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
 
-  function renderForActiveTab() {
+  // With keepConfirmation, a message about what a button just did stays: the
+  // button's own save triggers a redraw that would clear it right away.
+  function renderForActiveTab(keepConfirmation) {
     var currentRenderToken = ++renderToken;
     forceLastSavedSpeedControlledBySiteRule = null;
     selectedFrameToken = null;
@@ -595,17 +598,21 @@ document.addEventListener("DOMContentLoaded", function () {
           if (tabPaused) {
             setForceButtonLoading(true);
             setStatusMessage("Speeder is paused for this tab.");
+            statusDescribesPage = true;
             return;
           }
 
           if (siteDisabled) {
             setForceButtonLoading(false);
             setStatusMessage("Speeder is disabled for this site.");
+            statusDescribesPage = true;
             updateSpeedDisplay(1);
             return;
           }
 
-          clearStatusMessage();
+          if (keepConfirmation !== true || statusDescribesPage) {
+            clearStatusMessage();
+          }
           if (siteAvailable) {
             querySpeed(function(frameContext) {
               if (currentRenderToken !== renderToken) return;
@@ -665,7 +672,7 @@ document.addEventListener("DOMContentLoaded", function () {
       changes.siteRulesMeta ||
       changes.siteRulesFormat
     ) {
-      renderForActiveTab();
+      renderForActiveTab(true);
     }
   });
 
@@ -702,11 +709,13 @@ document.addEventListener("DOMContentLoaded", function () {
     const status_element = document.querySelector("#status");
     status_element.classList.toggle("hide", false);
     status_element.textContent = str;
+    statusDescribesPage = false;
   }
 
   function clearStatusMessage() {
     const status_element = document.querySelector("#status");
     status_element.classList.toggle("hide", true);
     status_element.textContent = "";
+    statusDescribesPage = false;
   }
 });

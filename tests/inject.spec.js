@@ -8,7 +8,9 @@ const {
 function bootInject(options) {
   const config = options || {};
 
-  loadHtmlString("<!doctype html><html><body></body></html>");
+  loadHtmlString("<!doctype html><html><body></body></html>", {
+    url: config.url
+  });
 
   const chrome = createChromeMock({
     syncData: config.syncData,
@@ -464,6 +466,39 @@ describe("inject.js helper logic", () => {
       window.tc.settings.keyBindings.map((binding) => binding.action)
     ).toEqual(expect.arrayContaining(["faster", "slower"]));
   });
+
+  it.each([
+    ["https://www.youtube.com/watch?v=abc", "muted", "KeyM", "m", 0],
+    ["https://www.youtube.com/watch?v=abc", "pause", "KeyK", "k", 0],
+    ["https://www.youtube.com/watch?v=abc", "pause", "Space", " ", 0],
+    ["https://www.youtube.com/watch?v=abc", "muted", "KeyU", "u", 1],
+    ["https://www.youtube.com/watch?v=abc", "faster", "KeyM", "m", 1],
+    ["https://example.org/watch", "muted", "KeyM", "m", 1]
+  ])(
+    "on %s, %s bound to %s (%s) reaches the page %i times",
+    async (url, action, code, key, pageKeydowns) => {
+      bootInject({
+        url,
+        syncData: { keyBindings: [{ action, code, value: 0.1, force: false }] }
+      });
+      await flushAsyncWork(3);
+      const video = document.createElement("video");
+      video.src = "https://example.org/toggle.mp4";
+      video.play = vi.fn(() => Promise.resolve());
+      document.body.appendChild(video);
+      window.ensureController(video, document.body);
+      let seen = 0;
+      document.body.addEventListener("keydown", () => (seen += 1));
+
+      video.dispatchEvent(
+        new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true })
+      );
+
+      expect(seen).toBe(pageKeydowns);
+      if (action === "muted") expect(video.muted).toBe(true);
+      if (action === "pause") expect(video.play).toHaveBeenCalledOnce();
+    }
+  );
 
   it("only blocks page key handlers when the shortcut force option is enabled", async () => {
     bootInject({

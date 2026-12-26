@@ -5620,6 +5620,17 @@ function isEditableShortcutTarget(event) {
   });
 }
 
+// YouTube has its own M (mute), K and Space (play/pause) keys. When the same
+// key is bound to the same toggle in Speeder, both would run and cancel out.
+function isDuplicateYouTubeToggle(action, event) {
+  if (!isOnYouTube() || event.shiftKey || event.altKey) return false;
+  if (action === "muted") return event.code === "KeyM";
+  if (action === "pause") {
+    return event.code === "KeyK" || event.code === "Space";
+  }
+  return false;
+}
+
 function attachKeydownListeners(doc) {
   // Content scripts already run in every frame. Keeping each listener scoped
   // to its own frame avoids duplicate shortcuts and stale iframe ownership.
@@ -5660,7 +5671,11 @@ function attachKeydownListeners(doc) {
       // The per-site "Block site from capturing keypress" option owns
       // propagation. Speeder still runs unblocked shortcuts, but the page
       // can receive them too when the user left that option off.
-      if (item.force === true || item.force === "true") {
+      if (
+        item.force === true ||
+        item.force === "true" ||
+        isDuplicateYouTubeToggle(item.action, event)
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
